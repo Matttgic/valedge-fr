@@ -1,5 +1,5 @@
 import React from "react";
-import { Activity, BarChart3, Calculator, Clock, Compass, Flame, Gift, RefreshCw, ShieldCheck } from "lucide-react";
+import { Activity, BarChart3, Calculator, Clock, Compass, Flame, Gift, ShieldCheck } from "lucide-react";
 import type { ScanSummary } from "../types";
 import { formatLastAnalysis } from "../utils/format";
 
@@ -11,7 +11,6 @@ interface HeaderProps {
   summary: ScanSummary;
   sseConnected: boolean;
   nowMs: number;
-  onScanNow: () => void;
   scanning: boolean;
 }
 
@@ -30,7 +29,6 @@ export const Header: React.FC<HeaderProps> = ({
   summary,
   sseConnected,
   nowMs,
-  onScanNow,
   scanning,
 }) => {
   const lastAnalysis = formatLastAnalysis(summary.finished_at, nowMs);
@@ -45,7 +43,16 @@ export const Header: React.FC<HeaderProps> = ({
     : sseConnected
     ? "bg-slate-400"
     : "bg-slate-500";
-  const tooltip = `Dernière analyse le ${lastAnalysis.full} · Cycle #${summary.cycle_id ?? "—"} (${summary.duration_s}s) · Collecte auto toutes les 10 min`;
+  const pillToneClass = scanning
+    ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+    : lastAnalysis.tone === "emerald"
+    ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-200"
+    : lastAnalysis.tone === "amber"
+    ? "border-amber-500/30 bg-amber-500/10 text-amber-200"
+    : lastAnalysis.tone === "rose"
+    ? "border-rose-500/30 bg-rose-500/10 text-rose-200"
+    : "border-slate-800 bg-[#0F141D] text-slate-300";
+  const tooltip = `Mise à jour automatique toutes les 10 min · Dernière analyse le ${lastAnalysis.full} · Cycle #${summary.cycle_id ?? "—"} (${summary.duration_s}s)`;
 
   return (
     <>
@@ -100,30 +107,25 @@ export const Header: React.FC<HeaderProps> = ({
             })}
           </nav>
 
-          {/* Live Status & Refresh Button */}
-          <div className="flex items-center gap-2">
+          {/* Auto-Sync Status Pill */}
+          <div className="flex items-center">
             <div
               title={tooltip}
-              className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0F141D] px-2.5 py-1.5 text-xs"
+              className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs ${pillToneClass}`}
             >
               <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
-              <Clock className="hidden h-3.5 w-3.5 text-slate-400 sm:block" />
-              <span className="hidden font-mono text-[11px] text-slate-300 sm:inline">
-                {scanning ? "Actualisation…" : `Dernière analyse : ${lastAnalysis.short}`}
+              <Clock className="hidden h-3.5 w-3.5 opacity-80 sm:block" />
+              <span className="hidden font-mono text-[11px] sm:inline">
+                {scanning
+                  ? "Synchronisation…"
+                  : lastAnalysis.hm
+                  ? `Auto · Mis à jour ${lastAnalysis.relative} (${lastAnalysis.hm})`
+                  : "Aucune analyse"}
               </span>
-              <span className="font-mono text-[11px] text-slate-300 sm:hidden">
-                {scanning ? "…" : lastAnalysis.compact}
+              <span className="font-mono text-[11px] sm:hidden">
+                {scanning ? "…" : lastAnalysis.hm ? `Auto · ${lastAnalysis.compact}` : "Aucune analyse"}
               </span>
             </div>
-
-            <button
-              onClick={onScanNow}
-              disabled={scanning}
-              className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-              <span>{scanning ? "Sync…" : "Actualiser"}</span>
-            </button>
           </div>
         </div>
 

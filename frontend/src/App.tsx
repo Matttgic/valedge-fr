@@ -41,7 +41,6 @@ export function App() {
   const [sources, setSources] = useState<SourceHealth[]>([]);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [scanning, setScanning] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [surebets, setSurebets] = useState<Surebet[]>([]);
@@ -110,7 +109,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const t = setInterval(() => void loadData(), 60000);
+    const t = setInterval(() => void loadData(), 30000);
     const onVisible = () => {
       if (!document.hidden) void loadData();
     };
@@ -120,29 +119,6 @@ export function App() {
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [loadData]);
-
-  useEffect(() => {
-    if (!syncNotice) return;
-    const t = setTimeout(() => setSyncNotice(null), 5000);
-    return () => clearTimeout(t);
-  }, [syncNotice]);
-
-  const handleScanNow = async () => {
-    setScanning(true);
-    let accepted = false;
-    try {
-      const res = await api.triggerScan();
-      accepted = res.accepted;
-      await loadData();
-      setSyncNotice(res.accepted ? res.message : "Données actualisées · Collecte automatique toutes les 10 min");
-    } catch {
-      setSyncNotice("Impossible d'actualiser pour le moment.");
-    } finally {
-      if (!accepted) {
-        setScanning(false);
-      }
-    }
-  };
 
   const handleLogBet = async (opp: Opportunity, stakeEur: number) => {
     await api.createUserBet({
@@ -175,17 +151,10 @@ export function App() {
         summary={summary}
         sseConnected={sseConnected}
         nowMs={nowMs}
-        onScanNow={() => void handleScanNow()}
         scanning={scanning}
       />
 
       <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-5 sm:px-6">
-        {syncNotice && (
-          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
-            {syncNotice}
-          </div>
-        )}
-
         {(activeTab === "radar" || activeTab === "arbs") && (
           <BankrollBar
             bankroll={bankroll}

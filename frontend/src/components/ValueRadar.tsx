@@ -156,7 +156,7 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
                 10 min.
               </>
             ) : (
-              "Le moteur ne retient que les cotes fraîchement vérifiées (sans piège de cache ni contre-steam). Essayez d’afficher « JOUER + SURVEILLER » ou lancez une actualisation."
+              "Le moteur ne retient que les cotes fraîchement vérifiées (sans piège de cache ni contre-steam). La collecte tourne automatiquement toutes les 10 minutes."
             )}
           </p>
         </div>

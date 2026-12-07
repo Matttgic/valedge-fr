@@ -102,6 +102,7 @@ export function formatLastAnalysis(
   iso: string | null | undefined,
   nowMs: number = Date.now()
 ): {
+  hm: string;
   short: string;
   compact: string;
   full: string;
@@ -111,6 +112,7 @@ export function formatLastAnalysis(
 } {
   if (!iso) {
     return {
+      hm: "",
       short: "Aucune analyse",
       compact: "—",
       full: "Aucune collecte effectuée",
@@ -122,6 +124,7 @@ export function formatLastAnalysis(
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) {
     return {
+      hm: "",
       short: "Aucune analyse",
       compact: "—",
       full: "Aucune collecte effectuée",
@@ -166,5 +169,5 @@ export function formatLastAnalysis(
   const compact = `${hm} · ${compactAge}`;
   const tone: "emerald" | "amber" | "rose" = ageMin <= 15 ? "emerald" : ageMin <= 45 ? "amber" : "rose";
 
-  return { short, compact, full, relative, ageMin, tone };
+  return { hm, short, compact, full, relative, ageMin, tone };
 }
