@@ -20,7 +20,7 @@ jobs:
           pip install -r requirements.txt pytest ruff
           pip install --no-deps -e .
       - name: Ruff lint
-        run: ruff check backend/ tests/ scripts/publish_assets.py
+        run: ruff check backend/ tests/ scripts/
       - name: Pytest suite
         run: pytest -v tests/
 

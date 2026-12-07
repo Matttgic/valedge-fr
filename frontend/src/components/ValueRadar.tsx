@@ -16,6 +16,7 @@ import {
   formatEur,
   formatFreshnessBadge,
   formatKickoff,
+  formatLastAnalysis,
   formatOutcome,
   MARKET_NAMES,
   SPORT_NAMES,
@@ -30,6 +31,7 @@ interface ValueRadarProps {
   onLogBet: (opp: Opportunity, stakeEur: number) => Promise<void>;
   onOpenMatch: (matchKey: string) => void;
   scanning: boolean;
+  nowMs?: number;
 }
 
 export const ValueRadar: React.FC<ValueRadarProps> = ({
@@ -41,12 +43,14 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
   onLogBet,
   onOpenMatch,
   scanning,
+  nowMs = Date.now(),
 }) => {
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
   const [loggedIds, setLoggedIds] = useState<Set<string>>(new Set());
 
   const activeSharps = sources.filter((s) => s.role === "sharp" && Boolean(s.ok)).length;
   const activeBooks = sources.filter((s) => s.role === "bookmaker" && Boolean(s.ok)).length;
+  const lastAnalysis = formatLastAnalysis(summary.finished_at, nowMs);
 
   const handleLog = async (opp: Opportunity, stakeEur: number) => {
     await onLogBet(opp, stakeEur);
@@ -103,11 +107,14 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
       </div>
 
       {/* View Toggle Header */}
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-slate-400">
           <span className="font-semibold text-slate-200">{opportunities.length}</span> opportunités affichées
-          {summary.duration_s > 0 && (
-            <span className="ml-2 text-slate-500">· Dernier cycle en {summary.duration_s}s</span>
+          {summary.finished_at && (
+            <span className="ml-2 text-slate-400">
+              · Dernière analyse : <span className="text-slate-200">{lastAnalysis.full}</span> ({lastAnalysis.relative}) ·
+              Cycle #{summary.cycle_id ?? "—"} en {summary.duration_s}s · Collecte auto toutes les 10 min
+            </span>
           )}
         </div>
         <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#0F141D] p-1">
@@ -139,9 +146,18 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
           <h3 className="mt-3 text-sm font-semibold text-slate-200">
             {scanning ? "Collecte des bookmakers ANJ et des références sharp en cours…" : "Aucun signal correspondant aux filtres actuels"}
           </h3>
-          <p className="mt-1 text-xs text-slate-400">
-            Le moteur ne retient que les cotes fraîchement vérifiées (sans piège de cache ni contre-steam). Essayez
-            d’afficher « JOUER + SURVEILLER » ou lancez un scan.
+          <p className="mx-auto mt-1.5 max-w-2xl text-xs text-slate-400">
+            {summary.finished_at ? (
+              <>
+                Dernière analyse : <span className="text-slate-200">{lastAnalysis.full}</span> ({lastAnalysis.relative}) —{" "}
+                <span className="font-mono text-slate-200">{summary.book_quotes.toLocaleString("fr-FR")}</span> cotes ANJ et{" "}
+                <span className="font-mono text-slate-200">{summary.matched_matches}</span> matchs appariés examinés, sans
+                écart fiable répondant aux critères (anti-cache &amp; anti-steam). Prochaine collecte automatique toutes les
+                10 min.
+              </>
+            ) : (
+              "Le moteur ne retient que les cotes fraîchement vérifiées (sans piège de cache ni contre-steam). Essayez d’afficher « JOUER + SURVEILLER » ou lancez une actualisation."
+            )}
           </p>
         </div>
       ) : viewMode === "cards" ? (

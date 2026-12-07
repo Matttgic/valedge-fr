@@ -1,6 +1,7 @@
 import React from "react";
-import { Activity, BarChart3, Calculator, Compass, Flame, Gift, RefreshCw, ShieldCheck } from "lucide-react";
+import { Activity, BarChart3, Calculator, Clock, Compass, Flame, Gift, RefreshCw, ShieldCheck } from "lucide-react";
 import type { ScanSummary } from "../types";
+import { formatLastAnalysis } from "../utils/format";
 
 export type TabKey = "radar" | "arbs" | "freebets" | "comparator" | "ledger" | "health";
 
@@ -9,7 +10,7 @@ interface HeaderProps {
   onTabChange: (tab: TabKey) => void;
   summary: ScanSummary;
   sseConnected: boolean;
-  countdownS: number;
+  nowMs: number;
   onScanNow: () => void;
   scanning: boolean;
 }
@@ -28,10 +29,24 @@ export const Header: React.FC<HeaderProps> = ({
   onTabChange,
   summary,
   sseConnected,
-  countdownS,
+  nowMs,
   onScanNow,
   scanning,
 }) => {
+  const lastAnalysis = formatLastAnalysis(summary.finished_at, nowMs);
+  const dotClass = scanning
+    ? "animate-ping bg-amber-400"
+    : lastAnalysis.tone === "emerald"
+    ? "bg-emerald-400"
+    : lastAnalysis.tone === "amber"
+    ? "bg-amber-400"
+    : lastAnalysis.tone === "rose"
+    ? "bg-rose-400"
+    : sseConnected
+    ? "bg-slate-400"
+    : "bg-slate-500";
+  const tooltip = `Dernière analyse le ${lastAnalysis.full} · Cycle #${summary.cycle_id ?? "—"} (${summary.duration_s}s) · Collecte auto toutes les 10 min`;
+
   return (
     <>
       <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#080B10]/95 backdrop-blur-md">
@@ -85,20 +100,19 @@ export const Header: React.FC<HeaderProps> = ({
             })}
           </nav>
 
-          {/* Live Status & Scan Button */}
-          <div className="flex items-center gap-2.5">
-            <div className="hidden items-center gap-2 rounded-lg border border-slate-800 bg-[#0F141D] px-2.5 py-1.5 text-xs sm:flex">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  scanning
-                    ? "animate-ping bg-amber-400"
-                    : sseConnected
-                    ? "bg-emerald-400"
-                    : "bg-slate-500"
-                }`}
-              />
-              <span className="font-mono text-[11px] text-slate-300">
-                {scanning ? "Scan en cours…" : `Prochain: ${countdownS}s`}
+          {/* Live Status & Refresh Button */}
+          <div className="flex items-center gap-2">
+            <div
+              title={tooltip}
+              className="flex items-center gap-2 rounded-lg border border-slate-800 bg-[#0F141D] px-2.5 py-1.5 text-xs"
+            >
+              <span className={`h-2 w-2 shrink-0 rounded-full ${dotClass}`} />
+              <Clock className="hidden h-3.5 w-3.5 text-slate-400 sm:block" />
+              <span className="hidden font-mono text-[11px] text-slate-300 sm:inline">
+                {scanning ? "Actualisation…" : `Dernière analyse : ${lastAnalysis.short}`}
+              </span>
+              <span className="font-mono text-[11px] text-slate-300 sm:hidden">
+                {scanning ? "…" : lastAnalysis.compact}
               </span>
             </div>
 
@@ -108,7 +122,7 @@ export const Header: React.FC<HeaderProps> = ({
               className="flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${scanning ? "animate-spin" : ""}`} />
-              <span>{scanning ? "Scan…" : "Scanner"}</span>
+              <span>{scanning ? "Sync…" : "Actualiser"}</span>
             </button>
           </div>
         </div>

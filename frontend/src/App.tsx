@@ -39,9 +39,9 @@ export function App() {
 
   const [summary, setSummary] = useState<ScanSummary>(EMPTY_SUMMARY);
   const [sources, setSources] = useState<SourceHealth[]>([]);
-  const [scanIntervalS, setScanIntervalS] = useState(75);
-  const [countdownS, setCountdownS] = useState(75);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [scanning, setScanning] = useState(false);
+  const [syncNotice, setSyncNotice] = useState<string | null>(null);
 
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [surebets, setSurebets] = useState<Surebet[]>([]);
@@ -71,11 +71,11 @@ export function App() {
 
       setSummary(st.summary);
       setSources(st.sources);
-      setScanIntervalS(st.scan_interval_s);
       setScanning(st.summary.running);
       setOpportunities(opRes.items);
       setSurebets(arbRes.items);
       setMiddles(midRes.items);
+      setNowMs(Date.now());
     } catch {
       /* ignore transient fetch errors */
     }
@@ -91,7 +91,6 @@ export function App() {
         setScanning(true);
       } else if (type === "scan_completed") {
         setScanning(false);
-        setCountdownS(scanIntervalS);
         void loadData();
       } else if (type === "new_sniper" && browserNotifs && "Notification" in window && Notification.permission === "granted") {
         const opp = data as Opportunity;
@@ -100,24 +99,48 @@ export function App() {
         });
       }
     },
-    [browserNotifs, loadData, scanIntervalS]
+    [browserNotifs, loadData]
   );
 
   const sseConnected = useEventStream(handleSseEvent);
 
   useEffect(() => {
-    const t = setInterval(() => {
-      setCountdownS((prev) => (prev <= 1 ? scanIntervalS : prev - 1));
-    }, 1000);
+    const t = setInterval(() => setNowMs(Date.now()), 15000);
     return () => clearInterval(t);
-  }, [scanIntervalS]);
+  }, []);
+
+  useEffect(() => {
+    const t = setInterval(() => void loadData(), 60000);
+    const onVisible = () => {
+      if (!document.hidden) void loadData();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [loadData]);
+
+  useEffect(() => {
+    if (!syncNotice) return;
+    const t = setTimeout(() => setSyncNotice(null), 5000);
+    return () => clearTimeout(t);
+  }, [syncNotice]);
 
   const handleScanNow = async () => {
     setScanning(true);
+    let accepted = false;
     try {
-      await api.triggerScan();
+      const res = await api.triggerScan();
+      accepted = res.accepted;
+      await loadData();
+      setSyncNotice(res.accepted ? res.message : "Données actualisées · Collecte automatique toutes les 10 min");
     } catch {
-      setScanning(false);
+      setSyncNotice("Impossible d'actualiser pour le moment.");
+    } finally {
+      if (!accepted) {
+        setScanning(false);
+      }
     }
   };
 
@@ -151,12 +174,18 @@ export function App() {
         onTabChange={setActiveTab}
         summary={summary}
         sseConnected={sseConnected}
-        countdownS={countdownS}
+        nowMs={nowMs}
         onScanNow={() => void handleScanNow()}
         scanning={scanning}
       />
 
       <main className="mx-auto max-w-[1440px] space-y-4 px-4 py-5 sm:px-6">
+        {syncNotice && (
+          <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-200">
+            {syncNotice}
+          </div>
+        )}
+
         {(activeTab === "radar" || activeTab === "arbs") && (
           <BankrollBar
             bankroll={bankroll}
@@ -184,6 +213,7 @@ export function App() {
             onLogBet={handleLogBet}
             onOpenMatch={setDrawerMatchKey}
             scanning={scanning}
+            nowMs={nowMs}
           />
         )}
 

@@ -2,21 +2,28 @@ name: Collecte & Snapshot ValEdge FR
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 
-permissions:
-  contents: read
-
-concurrency:
-  group: valedge-collect
-  cancel-in-progress: true
+permissions: {}
 
 jobs:
   collect:
+    if: github.event_name == 'workflow_dispatch' || vars.COLLECTE_AUTO != 'non'
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+    concurrency:
+      group: valedge-collect-job
+      cancel-in-progress: false
+    outputs:
+      started_epoch: ${{ steps.start.outputs.epoch }}
     steps:
+      - name: Record cycle start epoch
+        id: start
+        run: echo "epoch=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
 
       - uses: actions/setup-python@v5
@@ -44,3 +51,27 @@ jobs:
         run: |
           mkdir -p ./data
           python -m valedge.cli scan-once --data-dir ./data --push-url https://valedge-fr.matthieu-gonthier.workers.dev/api/ingest
+
+  requeue:
+    needs: collect
+    if: always() && vars.COLLECTE_AUTO != 'non' && needs.collect.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts/requeue_collect.py
+          sparse-checkout-cone-mode: false
+
+      - name: Schedule next cycle in 10 minutes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          REF: ${{ github.ref_name }}
+          START_EPOCH: ${{ needs.collect.outputs.started_epoch }}
+          INTERVAL_S: "600"
+        run: python3 -u scripts/requeue_collect.py

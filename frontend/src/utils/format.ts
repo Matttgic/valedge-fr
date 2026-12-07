@@ -97,3 +97,74 @@ export function computeDynamicStakeEur(
 export function formatEur(val: number): string {
   return new Intl.NumberFormat("fr-FR", { style: "currency", currency: "EUR", maximumFractionDigits: 2 }).format(val);
 }
+
+export function formatLastAnalysis(
+  iso: string | null | undefined,
+  nowMs: number = Date.now()
+): {
+  short: string;
+  compact: string;
+  full: string;
+  relative: string;
+  ageMin: number | null;
+  tone: "emerald" | "amber" | "rose" | "slate";
+} {
+  if (!iso) {
+    return {
+      short: "Aucune analyse",
+      compact: "—",
+      full: "Aucune collecte effectuée",
+      relative: "jamais",
+      ageMin: null,
+      tone: "slate",
+    };
+  }
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) {
+    return {
+      short: "Aucune analyse",
+      compact: "—",
+      full: "Aucune collecte effectuée",
+      relative: "jamais",
+      ageMin: null,
+      tone: "slate",
+    };
+  }
+
+  const ageMin = Math.max(0, Math.floor((nowMs - d.getTime()) / 60000));
+  const hm = d.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+  const nowDate = new Date(nowMs);
+  const sameDay =
+    d.getDate() === nowDate.getDate() &&
+    d.getMonth() === nowDate.getMonth() &&
+    d.getFullYear() === nowDate.getFullYear();
+  const datePrefix = sameDay ? "" : `${d.toLocaleDateString("fr-FR", { day: "2-digit", month: "2-digit" })} `;
+
+  let relative = "à l'instant";
+  let compactAge = "0m";
+  if (ageMin >= 1 && ageMin < 60) {
+    relative = `il y a ${ageMin} min`;
+    compactAge = `${ageMin}m`;
+  } else if (ageMin >= 60 && ageMin < 24 * 60) {
+    const h = Math.floor(ageMin / 60);
+    const m = ageMin % 60;
+    relative = `il y a ${h}h${m.toString().padStart(2, "0")}`;
+    compactAge = `${h}h${m.toString().padStart(2, "0")}`;
+  } else if (ageMin >= 24 * 60) {
+    const days = Math.floor(ageMin / (24 * 60));
+    relative = `il y a ${days} j`;
+    compactAge = `${days}j`;
+  }
+
+  const full = d.toLocaleString("fr-FR", {
+    day: "2-digit",
+    month: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const short = `${datePrefix}${hm} (${relative})`;
+  const compact = `${hm} · ${compactAge}`;
+  const tone: "emerald" | "amber" | "rose" = ageMin <= 15 ? "emerald" : ageMin <= 45 ? "amber" : "rose";
+
+  return { short, compact, full, relative, ageMin, tone };
+}
