@@ -2,6 +2,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 from valedge.db import Database
+from valedge.engine.exporter import build_ingest_payload
 from valedge.engine.scanner import ScannerEngine
 from valedge.models import BookQuote, SharpQuote
 from valedge.sources.base import FetchResult
@@ -108,3 +109,11 @@ def test_scanner_pipeline_end_to_end(tmp_path):
     ledger = scanner.ledger.get_paper_ledger_summary()
     assert ledger["kpis"]["total"] == 1
     assert ledger["bets"][0]["verdict"] == "JOUER"
+
+    # Exporter pour Cloudflare D1
+    exported = build_ingest_payload(scanner, db)
+    assert exported["summary"]["opportunities_jouer"] == 1
+    assert len(exported["opportunities"]) == 1
+    assert len(exported["freebet_quotes"]) == 2
+    assert len(exported["matches"]) == 1
+    assert len(exported["quote_history_recent"]) == 2

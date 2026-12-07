@@ -20,7 +20,7 @@ jobs:
           pip install -r requirements.txt pytest ruff
           pip install --no-deps -e .
       - name: Ruff lint
-        run: ruff check backend/ tests/
+        run: ruff check backend/ tests/ scripts/publish_assets.py
       - name: Pytest suite
         run: pytest -v tests/
 
@@ -37,3 +37,13 @@ jobs:
           npm install
           npx tsc --noEmit
           npm run build
+      - name: Publish SPA assets to Cloudflare KV
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          VALEDGE_INGEST_SECRET: ${{ secrets.VALEDGE_INGEST_SECRET }}
+        run: |
+          if [ -n "$VALEDGE_INGEST_SECRET" ]; then
+            python3 scripts/publish_assets.py --url https://valedge-fr.matthieu-gonthier.workers.dev --dist frontend/dist
+          else
+            echo "VALEDGE_INGEST_SECRET non défini : publication KV ignorée."
+          fi

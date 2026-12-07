@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "valedge-fr",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-07",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "kv_namespaces": [
+    {
+      "binding": "SITE_ASSETS",
+      "id": "e0ec7abca0374643a8d463268e586781"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "valedge-fr-db",
+      "database_id": "68e92f75-16dd-4a38-9c44-098c68c670be"
+    }
+  ]
+}

@@ -2,6 +2,16 @@
 
 Plateforme autonome de détection de **Value Bets**, **Surebets**, **Milieux +EV** et **Convertisseur de Freebets** strictement réservée aux **bookmakers légaux agréés par l'Autorité Nationale des Jeux (ANJ) en France**.
 
+🌐 **Application live** : [https://valedge-fr.matthieu-gonthier.workers.dev](https://valedge-fr.matthieu-gonthier.workers.dev)
+
+---
+
+## Architecture Hybride Edge (Cloudflare Workers + D1 + KV + GitHub Actions)
+
+- **Interface & API Edge (`cloudflare/worker.js`)** : déployées sur Cloudflare Workers (`valedge-fr.matthieu-gonthier.workers.dev`), stockant les instantanés live, le journal des paris utilisateur et les réglages dans **Cloudflare D1 (`valedge-fr-db`)** et les fichiers SPA React dans **Workers KV (`valedge-fr-assets`)**.
+- **Collecte continue (`.github/workflows/collect.yml`)** : exécute toutes les **10 minutes** un scan complet des **11 flux** (4 sharp + 7 ANJ couvrant 8 marques), met à jour la preuve CLV et pousse le snapshot JSON vers `/api/ingest`.
+- **Déploiement continu frontend (`scripts/publish_assets.py`)** : à chaque push sur `main`, le bundle React compilé est publié vers KV via `PUT /api/admin/asset`.
+
 ---
 
 ## Architecture Scientifique & Anti-Pièges
@@ -66,7 +76,7 @@ cd frontend && npm install && npm run build && cd ..
 uvicorn valedge.api.app:app --host 0.0.0.0 --port 8000
 ```
 
-## Déploiement Docker / Railway
+## Déploiement Docker
 
 ```bash
 docker build -t valedge-fr .

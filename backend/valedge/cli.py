@@ -1,11 +1,14 @@
-"""Interface CLI ValEdge FR pour tester un cycle complet ou lancer le serveur."""
+"""Interface CLI ValEdge FR pour tester un cycle complet ou pousser vers Cloudflare Workers."""
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import sys
 from pathlib import Path
 
 from valedge.db import Database
+from valedge.engine.exporter import build_ingest_payload, push_ingest_payload
 from valedge.engine.scanner import ScannerEngine
 
 
@@ -16,6 +19,8 @@ def main() -> None:
     p_scan = sub.add_parser("scan-once", help="Exécute un cycle complet de scan et affiche le résumé")
     p_scan.add_argument("--data-dir", default="./data", help="Dossier SQLite")
     p_scan.add_argument("--horizon", type=float, default=36.0, help="Horizon en heures")
+    p_scan.add_argument("--push-url", default="", help="URL d'ingestion Cloudflare Worker (/api/ingest)")
+    p_scan.add_argument("--push-secret", default="", help="Secret d'ingestion (ou env VALEDGE_INGEST_SECRET)")
 
     args = parser.parse_args()
     if args.cmd == "scan-once":
@@ -41,6 +46,20 @@ def main() -> None:
                 f"(fair {opp.fair_odds:.2f}, min {opp.min_odds:.2f}) | {opp.home} vs {opp.away} | "
                 f"{opp.market} {opp.outcome} {opp.line or ''} | sharps={','.join(opp.sharp_sources)} ({opp.freshness_tier})"
             )
+
+        push_url = (args.push_url or os.environ.get("VALEDGE_PUSH_URL", "")).strip()
+        if push_url:
+            push_secret = (args.push_secret or os.environ.get("VALEDGE_INGEST_SECRET", "")).strip()
+            if not push_secret:
+                print("Erreur: --push-secret ou VALEDGE_INGEST_SECRET requis avec --push-url", file=sys.stderr)
+                sys.exit(2)
+            payload = build_ingest_payload(scanner, db)
+            raw_kb = len(json.dumps(payload).encode("utf-8")) // 1024
+            code, resp = push_ingest_payload(payload, push_url, push_secret)
+            print(f"\n=== PUSH CLOUDFLARE D1 ({raw_kb} Ko) -> HTTP {code} ===")
+            print(resp)
+            if code >= 300:
+                sys.exit(1)
 
 
 if __name__ == "__main__":
