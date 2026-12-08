@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from valedge.config import (
     DEFAULT_BANKROLL,
     DEFAULT_KELLY_FRACTION,
+    HORIZON_HOURS,
     MAX_ODDS_JOUER,
     MAX_ODDS_SURVEILLER,
     MAX_STAKE_PCT_MATCH,
@@ -53,6 +54,14 @@ def kelly_stake_pct(
     full_kelly = eff_edge / (book_odds - 1.0)
     stake = fraction * full_kelly * multiplier
     return round(min(max_pct, max(0.0, stake)), 5)
+
+
+def stake_eur_ceil(stake_pct: float, bankroll: float) -> float:
+    """Arrondit la mise conseillée à l'euro supérieur (ex. 11,82 € -> 12 €)."""
+    raw = stake_pct * bankroll
+    if raw <= 0.0:
+        return 0.0
+    return float(math.ceil(round(raw, 6)))
 
 
 def min_playable_odds(fair_prob: float, edge_floor: float = 0.035) -> float:
@@ -127,6 +136,7 @@ def classify_verdict_and_confidence(
     total_sources: int,
     steam_warning: bool,
     hours_to_kickoff: float,
+    max_horizon_h: float = HORIZON_HOURS,
 ) -> tuple[Verdict, int, list[str]]:
     """Attribue le verdict (`JOUER`, `SURVEILLER`, `PIEGE`), un score 0–100 et les motifs explicables."""
     reasons: list[str] = []
@@ -163,14 +173,14 @@ def classify_verdict_and_confidence(
         and raw_edge >= edge_req
         and MIN_ODDS_JOUER <= book_odds <= MAX_ODDS_JOUER
         and stake_pct >= MIN_STAKE_PCT_JOUER
-        and 0.0 < hours_to_kickoff <= 36.0
+        and 0.0 < hours_to_kickoff <= max_horizon_h
     ):
         verdict = "JOUER"
     elif (
         raw_edge >= MIN_RAW_EDGE_SURVEILLER
         and book_odds <= MAX_ODDS_SURVEILLER
         and non_poly_count >= 1
-        and 0.0 < hours_to_kickoff <= 36.0
+        and 0.0 < hours_to_kickoff <= max_horizon_h
     ):
         verdict = "SURVEILLER"
     else:
@@ -226,7 +236,7 @@ def cap_match_stakes(
                 update={
                     "verdict": "SURVEILLER",
                     "kelly_stake_pct": capped_pct,
-                    "kelly_stake_eur": round(capped_pct * bankroll, 2),
+                    "kelly_stake_eur": stake_eur_ceil(capped_pct, bankroll),
                     "reasons": opp.reasons + ["Plafond 5 % match atteint"],
                 }
             )
@@ -235,7 +245,7 @@ def cap_match_stakes(
             opp = opp.model_copy(
                 update={
                     "kelly_stake_pct": capped_pct,
-                    "kelly_stake_eur": round(capped_pct * bankroll, 2),
+                    "kelly_stake_eur": stake_eur_ceil(capped_pct, bankroll),
                 }
             )
         out.append(opp)

@@ -22,6 +22,7 @@ from valedge.math.kelly import (
     kelly_stake_pct,
     min_playable_odds,
     sharp_multiplier,
+    stake_eur_ceil,
 )
 from valedge.math.matching import canonical_match_key, match_pair_score
 from valedge.models import (
@@ -451,6 +452,7 @@ class ScannerEngine:
                     total_sources=len(concordant_all),
                     steam_warning=steam_warn,
                     hours_to_kickoff=hours_ko,
+                    max_horizon_h=horizon_h,
                 )
 
                 opp_id = hashlib.sha1(f"{bq.bookmaker}|{sel_str}".encode()).hexdigest()[:14]
@@ -491,7 +493,7 @@ class ScannerEngine:
                         verdict=verdict,
                         confidence=conf,
                         kelly_stake_pct=stake_pct,
-                        kelly_stake_eur=round(stake_pct * bankroll, 2),
+                        kelly_stake_eur=stake_eur_ceil(stake_pct, bankroll),
                         sharp_sources=[s.source for s in concordant_all],
                         sharp_details=details,
                         primary_sharp=primary_src,

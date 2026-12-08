@@ -87,13 +87,25 @@ export function computeDynamicStakeEur(
   kellyMode: "0.125" | "0.167" | "0.25" | "fixed1"
 ): { pct: number; eur: number } {
   if (kellyMode === "fixed1") {
-    return { pct: 1.0, eur: Math.round(bankroll * 0.01) };
+    const rawFixed = bankroll * 0.01;
+    return { pct: 1.0, eur: rawFixed > 0 ? Math.ceil(Number(rawFixed.toFixed(6))) : 0 };
   }
   const frac = Number(kellyMode);
   const baseFrac = 0.125;
   const scaled = Math.min(0.05, (opp.kelly_stake_pct / baseFrac) * frac);
-  const eur = Math.round(scaled * bankroll);
+  const rawEur = scaled * bankroll;
+  const eur = rawEur > 0 ? Math.ceil(Number(rawEur.toFixed(6))) : 0;
   return { pct: Number((scaled * 100).toFixed(2)), eur };
+}
+
+export function formatWholeEur(val: number): string {
+  const rounded = val > 0 ? Math.ceil(Number(val.toFixed(6))) : 0;
+  return new Intl.NumberFormat("fr-FR", {
+    style: "currency",
+    currency: "EUR",
+    minimumFractionDigits: 0,
+    maximumFractionDigits: 0,
+  }).format(rounded);
 }
 
 export function formatEur(val: number): string {

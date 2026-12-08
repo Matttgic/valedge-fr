@@ -1,23 +1,27 @@
 import React, { useState } from "react";
 import {
   AlertTriangle,
+  BarChart3,
   BookmarkCheck,
   CheckCircle2,
+  Clock,
   ExternalLink,
   LayoutGrid,
   List,
   ShieldAlert,
   Sparkles,
+  Target,
+  TrendingUp,
   Zap,
 } from "lucide-react";
-import type { Opportunity, ScanSummary, SourceHealth } from "../types";
+import type { LedgerResponse, Opportunity, ScanSummary, SourceHealth } from "../types";
 import {
   computeDynamicStakeEur,
-  formatEur,
   formatFreshnessBadge,
   formatKickoff,
   formatLastAnalysis,
   formatOutcome,
+  formatWholeEur,
   MARKET_NAMES,
   SPORT_NAMES,
 } from "../utils/format";
@@ -28,6 +32,8 @@ interface ValueRadarProps {
   sources: SourceHealth[];
   bankroll: number;
   kellyMode: "0.125" | "0.167" | "0.25" | "fixed1";
+  ledgerKpis?: LedgerResponse["kpis"] | null;
+  onOpenLedger?: () => void;
   onLogBet: (opp: Opportunity, stakeEur: number) => Promise<void>;
   onOpenMatch: (matchKey: string) => void;
   scanning: boolean;
@@ -40,6 +46,8 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
   sources,
   bankroll,
   kellyMode,
+  ledgerKpis,
+  onOpenLedger,
   onLogBet,
   onOpenMatch,
   scanning,
@@ -57,9 +65,20 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
     setLoggedIds((prev) => new Set(prev).add(opp.id));
   };
 
+  const clvVal = ledgerKpis?.avg_clv_pct;
+  const playableClvVal = ledgerKpis?.avg_playable_clv_pct;
+  const clvText = clvVal !== null && clvVal !== undefined ? `${clvVal >= 0 ? "+" : ""}${clvVal.toFixed(2)}%` : "—";
+  const playableClvText =
+    playableClvVal !== null && playableClvVal !== undefined
+      ? `${playableClvVal >= 0 ? "+" : ""}${playableClvVal.toFixed(2)}%`
+      : "—";
+  const roiVal = ledgerKpis?.roi_pct ?? 0;
+  const profitVal = ledgerKpis?.profit_u ?? 0;
+  const expectedVal = ledgerKpis?.expected_u ?? 0;
+
   return (
     <div className="space-y-4">
-      {/* KPI Strip */}
+      {/* KPI Strip — Collecte & Sniper */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="rounded-xl border border-slate-800/80 bg-[#0F141D] p-3.5">
           <div className="flex items-center justify-between text-xs text-slate-400">
@@ -79,7 +98,9 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
           </div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="font-mono text-2xl font-bold text-white">{summary.sniper_refreshed}</span>
-            <span className="text-xs text-slate-400">matchs revérifiés · {summary.matched_matches} couverts</span>
+            <span className="text-xs text-slate-400">
+              matchs revérifiés · {summary.matched_matches} couverts (72h)
+            </span>
           </div>
         </div>
 
@@ -106,6 +127,110 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
         </div>
       </div>
 
+      {/* KPI Strip — Stats de base & CLV */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <button
+          type="button"
+          onClick={onOpenLedger}
+          className="rounded-xl border border-slate-800/80 bg-[#0F141D] p-3.5 text-left transition hover:border-cyan-500/40"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>CLV Clôture (Pinnacle)</span>
+            <TrendingUp className="h-4 w-4 text-cyan-400" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold ${
+                clvVal === null || clvVal === undefined
+                  ? "text-slate-400"
+                  : clvVal >= 0
+                  ? "text-emerald-400"
+                  : "text-rose-400"
+              }`}
+            >
+              {clvText}
+            </span>
+            <span className="text-xs text-slate-400">
+              {ledgerKpis?.clv_samples ?? 0} clôtures ·{" "}
+              {ledgerKpis?.clv_beat_rate_pct !== null && ledgerKpis?.clv_beat_rate_pct !== undefined
+                ? `${ledgerKpis.clv_beat_rate_pct}% battues`
+                : "en attente"}
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenLedger}
+          className="rounded-xl border border-slate-800/80 bg-[#0F141D] p-3.5 text-left transition hover:border-cyan-500/40"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>CLV Jouable (+3 min)</span>
+            <Clock className="h-4 w-4 text-amber-400" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold ${
+                playableClvVal === null || playableClvVal === undefined
+                  ? "text-slate-400"
+                  : playableClvVal >= 0
+                  ? "text-emerald-400"
+                  : "text-rose-400"
+              }`}
+            >
+              {playableClvText}
+            </span>
+            <span className="text-xs text-slate-400">Cote ANJ relue +3 min</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenLedger}
+          className="rounded-xl border border-slate-800/80 bg-[#0F141D] p-3.5 text-left transition hover:border-cyan-500/40"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>ROI &amp; Profit (Simulé)</span>
+            <Target className="h-4 w-4 text-emerald-400" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span
+              className={`font-mono text-2xl font-bold ${
+                roiVal >= 0 ? "text-emerald-400" : "text-rose-400"
+              }`}
+            >
+              {roiVal >= 0 ? "+" : ""}
+              {roiVal.toFixed(1)}%
+            </span>
+            <span className="text-xs text-slate-400">
+              {profitVal >= 0 ? "+" : ""}
+              {profitVal.toFixed(2)} u · EV {expectedVal >= 0 ? "+" : ""}
+              {expectedVal.toFixed(2)} u
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenLedger}
+          className="rounded-xl border border-slate-800/80 bg-[#0F141D] p-3.5 text-left transition hover:border-cyan-500/40"
+        >
+          <div className="flex items-center justify-between text-xs text-slate-400">
+            <span>Paris suivis (Bilan)</span>
+            <BarChart3 className="h-4 w-4 text-indigo-400" />
+          </div>
+          <div className="mt-1.5 flex items-baseline justify-between gap-2">
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-2xl font-bold text-white">{ledgerKpis?.total ?? 0}</span>
+              <span className="text-xs text-slate-400">
+                {ledgerKpis?.won ?? 0} G · {ledgerKpis?.lost ?? 0} P · {ledgerKpis?.pending ?? 0} en cours
+              </span>
+            </div>
+            {onOpenLedger && <span className="text-[11px] font-medium text-cyan-400">Bilan →</span>}
+          </div>
+        </button>
+      </div>
+
       {/* View Toggle Header */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-xs text-slate-400">
@@ -113,7 +238,7 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
           {summary.finished_at && (
             <span className="ml-2 text-slate-400">
               · Dernière analyse : <span className="text-slate-200">{lastAnalysis.full}</span> ({lastAnalysis.relative}) ·
-              Cycle #{summary.cycle_id ?? "—"} en {summary.duration_s}s · Collecte auto toutes les 10 min
+              Cycle #{summary.cycle_id ?? "—"} en {summary.duration_s}s · Collecte auto 72h toutes les 10 min
             </span>
           )}
         </div>
@@ -151,12 +276,12 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
               <>
                 Dernière analyse : <span className="text-slate-200">{lastAnalysis.full}</span> ({lastAnalysis.relative}) —{" "}
                 <span className="font-mono text-slate-200">{summary.book_quotes.toLocaleString("fr-FR")}</span> cotes ANJ et{" "}
-                <span className="font-mono text-slate-200">{summary.matched_matches}</span> matchs appariés examinés, sans
-                écart fiable répondant aux critères (anti-cache &amp; anti-steam). Prochaine collecte automatique toutes les
-                10 min.
+                <span className="font-mono text-slate-200">{summary.matched_matches}</span> matchs appariés examinés sur
+                les 72 prochaines heures, sans écart fiable répondant aux critères (anti-cache &amp; anti-steam). Prochaine
+                collecte automatique toutes les 10 min.
               </>
             ) : (
-              "Le moteur ne retient que les cotes fraîchement vérifiées (sans piège de cache ni contre-steam). La collecte tourne automatiquement toutes les 10 minutes."
+              "Le moteur surveille les ouvertures jusqu'à 72 h avant coup d'envoi et ne retient que les cotes fraîchement vérifiées (sans piège de cache ni contre-steam)."
             )}
           </p>
         </div>
@@ -262,10 +387,27 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
                       <span className="text-slate-400">
                         Cote min : <strong className="font-mono text-amber-300">{opp.min_odds.toFixed(2)}</strong>
                       </span>
-                      <span className="text-slate-400">
-                        Mise : <strong className="font-mono text-emerald-300">{formatEur(stake.eur)}</strong>{" "}
-                        <span className="text-[10px] text-slate-500">({stake.pct}%)</span>
+                    </div>
+
+                    {/* Encadré Mise à jouer arrondie à l'euro supérieur */}
+                    <div
+                      className={`mt-2 flex items-center justify-between rounded-md border px-2.5 py-1.5 ${
+                        stake.eur > 0
+                          ? "border-emerald-500/30 bg-emerald-500/10"
+                          : "border-slate-800 bg-slate-900/60"
+                      }`}
+                    >
+                      <span className="text-[11px] text-slate-300">
+                        Mise à jouer{" "}
+                        <span className="text-[10px] text-slate-400">({stake.pct}% · arrondi ↑)</span>
                       </span>
+                      <strong
+                        className={`font-mono text-base font-bold ${
+                          stake.eur > 0 ? "text-emerald-300" : "text-slate-400"
+                        }`}
+                      >
+                        {formatWholeEur(stake.eur)}
+                      </strong>
                     </div>
                   </div>
 
@@ -383,7 +525,7 @@ export const ValueRadar: React.FC<ValueRadarProps> = ({
                       +{(opp.raw_edge * 100).toFixed(1)}%
                     </td>
                     <td className="px-3 py-2.5 text-right font-mono font-semibold text-emerald-300">
-                      {formatEur(stake.eur)}
+                      {formatWholeEur(stake.eur)}
                     </td>
                     <td className="px-3 py-2.5 font-mono text-[11px] text-slate-300">{badge.text}</td>
                     <td className="px-3 py-2.5 text-right">

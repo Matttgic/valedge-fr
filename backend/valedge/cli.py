@@ -7,6 +7,7 @@ import os
 import sys
 from pathlib import Path
 
+from valedge.config import HORIZON_HOURS
 from valedge.db import Database
 from valedge.engine.exporter import build_ingest_payload, push_ingest_payload
 from valedge.engine.scanner import ScannerEngine
@@ -18,7 +19,7 @@ def main() -> None:
 
     p_scan = sub.add_parser("scan-once", help="Exécute un cycle complet de scan et affiche le résumé")
     p_scan.add_argument("--data-dir", default="./data", help="Dossier SQLite")
-    p_scan.add_argument("--horizon", type=float, default=36.0, help="Horizon en heures")
+    p_scan.add_argument("--horizon", type=float, default=HORIZON_HOURS, help="Horizon en heures")
     p_scan.add_argument("--push-url", default="", help="URL d'ingestion Cloudflare Worker (/api/ingest)")
     p_scan.add_argument("--push-secret", default="", help="Secret d'ingestion (ou env VALEDGE_INGEST_SECRET)")
 

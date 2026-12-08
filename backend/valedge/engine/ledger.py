@@ -81,7 +81,7 @@ class LedgerEngine:
             # Index des cotes ANJ actuelles pour mise à jour playable_odds (+3 min)
             book_map: dict[str, float] = {}
             for bq in book_quotes:
-                mkey = canonical_match_key(bq.sport, bq.home, bq.away, bq.kickoff)
+                mkey = canonical_match_key(bq.sport, bq.home, bq.away, bq.kickoff, bq.league)
                 bk = f"{bq.bookmaker}|{mkey}|{bq.market}|{bq.period}|{bq.line}|{bq.outcome}"
                 book_map[bk] = bq.odds
 

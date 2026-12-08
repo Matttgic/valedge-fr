@@ -78,7 +78,7 @@ STEAM_CROSS_BOOKS_MIN: int = 2         # >= 2 autres books ANJ montent sur 15 mi
 STEAM_CROSS_WINDOW_S: int = 15 * 60
 
 SCAN_INTERVAL_S: int = int(os.environ.get("VALEDGE_SCAN_INTERVAL", "75") or "75")
-HORIZON_HOURS: float = float(os.environ.get("VALEDGE_HORIZON_HOURS", "36") or "36")
+HORIZON_HOURS: float = float(os.environ.get("VALEDGE_HORIZON_HOURS", "72") or "72")
 
 
 def get_data_dir() -> Path:

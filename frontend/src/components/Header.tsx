@@ -16,10 +16,10 @@ interface HeaderProps {
 
 const TABS: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { key: "radar", label: "Radar Value", icon: Flame },
-  { key: "arbs", label: "Surebets & Milieux", icon: Calculator },
-  { key: "freebets", label: "Freebets", icon: Gift },
-  { key: "comparator", label: "Comparateur", icon: Compass },
   { key: "ledger", label: "Bilan & CLV", icon: BarChart3 },
+  { key: "arbs", label: "Surebets & Milieux", icon: Calculator },
+  { key: "comparator", label: "Comparateur", icon: Compass },
+  { key: "freebets", label: "Freebets", icon: Gift },
   { key: "health", label: "Santé & Alertes", icon: Activity },
 ];
 

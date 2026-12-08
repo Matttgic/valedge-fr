@@ -9,7 +9,7 @@ import { MarketComparator } from "./components/MarketComparator";
 import { MatchDrawer } from "./components/MatchDrawer";
 import { SurebetsMiddles } from "./components/SurebetsMiddles";
 import { ValueRadar } from "./components/ValueRadar";
-import type { MiddleOpp, Opportunity, ScanSummary, SourceHealth, Surebet } from "./types";
+import type { LedgerResponse, MiddleOpp, Opportunity, ScanSummary, SourceHealth, Surebet } from "./types";
 
 const EMPTY_SUMMARY: ScanSummary = {
   cycle_id: null,
@@ -45,6 +45,7 @@ export function App() {
   const [opportunities, setOpportunities] = useState<Opportunity[]>([]);
   const [surebets, setSurebets] = useState<Surebet[]>([]);
   const [middles, setMiddles] = useState<MiddleOpp[]>([]);
+  const [ledgerKpis, setLedgerKpis] = useState<LedgerResponse["kpis"] | null>(null);
   const [drawerMatchKey, setDrawerMatchKey] = useState<string | null>(null);
   const [browserNotifs, setBrowserNotifs] = useState(false);
 
@@ -61,11 +62,12 @@ export function App() {
       if (verdictMode === "jouer") oppQs.set("verdict", "JOUER");
       if (verdictMode === "all") oppQs.set("include_traps", "true");
 
-      const [st, opRes, arbRes, midRes] = await Promise.all([
+      const [st, opRes, arbRes, midRes, ledgerRes] = await Promise.all([
         api.getStatus(),
         api.getOpportunities(oppQs),
         api.getSurebets(sportFilter || undefined),
         api.getMiddles(sportFilter || undefined),
+        api.getLedger().catch(() => null),
       ]);
 
       setSummary(st.summary);
@@ -74,6 +76,9 @@ export function App() {
       setOpportunities(opRes.items);
       setSurebets(arbRes.items);
       setMiddles(midRes.items);
+      if (ledgerRes?.kpis) {
+        setLedgerKpis(ledgerRes.kpis);
+      }
       setNowMs(Date.now());
     } catch {
       /* ignore transient fetch errors */
@@ -179,6 +184,8 @@ export function App() {
             sources={sources}
             bankroll={bankroll}
             kellyMode={kellyMode}
+            ledgerKpis={ledgerKpis}
+            onOpenLedger={() => setActiveTab("ledger")}
             onLogBet={handleLogBet}
             onOpenMatch={setDrawerMatchKey}
             scanning={scanning}

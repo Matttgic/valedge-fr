@@ -40,14 +40,14 @@ HEADERS = {
 }
 
 SPORTS_BETCLIC: tuple[tuple[str, str, int, int], ...] = (
-    ("football", "football", 60, 2),
-    ("tennis", "tennis", 40, 2),
-    ("basket", "basketball", 45, 2),
-    ("hockey", "ice_hockey", 35, 1),
-    ("volley", "volleyball", 30, 1),
-    ("handball", "handball", 20, 1),
-    ("football_americain", "american_football", 15, 1),
-    ("rugby", "rugby_union", 15, 1),
+    ("football", "football", 120, 4),
+    ("tennis", "tennis", 80, 3),
+    ("basket", "basketball", 80, 3),
+    ("hockey", "ice_hockey", 60, 2),
+    ("volley", "volleyball", 45, 2),
+    ("handball", "handball", 35, 2),
+    ("football_americain", "american_football", 25, 1),
+    ("rugby", "rugby_union", 25, 1),
 )
 
 _RE_TOTAL = re.compile(r"([0-9]+(?:[.,][0-9]+)?)")
