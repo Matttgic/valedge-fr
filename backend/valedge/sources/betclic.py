@@ -1,15 +1,15 @@
 """Collecteur Betclic.fr direct (API publique gRPC-web protobuf, sans authentification)."""
 from __future__ import annotations
 
+import http.client
 import re
+import ssl
 import struct
 import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
 from typing import Any
-
-import httpx
 
 from valedge.config import HORIZON_HOURS
 from valedge.models import BookQuote
@@ -21,7 +21,9 @@ from valedge.sources.base import (
     safe_odds,
 )
 
-BASE = "https://offering.begmedia.com/web/offering.access.api/offering.access.api.MatchService"
+BASE_HOST = "offering.begmedia.com"
+BASE_PATH = "/web/offering.access.api/offering.access.api.MatchService"
+_SSL_CTX = ssl.create_default_context()
 HEADERS = {
     "Content-Type": "application/grpc-web+proto",
     "Accept": "*/*",
@@ -37,18 +39,30 @@ HEADERS = {
     "Accept-Encoding": "identity",
 }
 
-SPORTS_BETCLIC: tuple[tuple[str, str, int], ...] = (
-    ("football", "football", 25),
-    ("tennis", "tennis", 12),
-    ("basket", "basketball", 12),
-    ("hockey", "ice_hockey", 10),
-    ("rugby", "rugby_union", 8),
-    ("handball", "handball", 6),
-    ("volley", "volleyball", 6),
+SPORTS_BETCLIC: tuple[tuple[str, str, int, int], ...] = (
+    ("football", "football", 60, 2),
+    ("tennis", "tennis", 40, 2),
+    ("basket", "basketball", 45, 2),
+    ("hockey", "ice_hockey", 35, 1),
+    ("volley", "volleyball", 30, 1),
+    ("handball", "handball", 20, 1),
+    ("football_americain", "american_football", 15, 1),
+    ("rugby", "rugby_union", 15, 1),
 )
 
 _RE_TOTAL = re.compile(r"([0-9]+(?:[.,][0-9]+)?)")
-_RE_HANDICAP = re.compile(r"([+-]?[0-9]+(?:[.,][0-9]+)?)")
+_RE_PERIOD_PREFIX = re.compile(
+    r"^\s*(1(?:ere?|re)|2(?:e|eme)|3(?:e|eme)|4(?:e|eme)?|[1-4](?:er|e|eme)?)\s+"
+    r"(mi-temps(?:\s*\(seule\))?|periode|qt|set|tiers(?:\s*-?\s*temps)?)\s*-\s*(.+)$",
+    re.I,
+)
+_RE_GAGNE = re.compile(r"^(.+?)\s+gagne de\s+(\d+)\s*(?:buts?|points?|sets?|jeux)?\s*ou\s*\+\s*$", re.I)
+_RE_NE_PERD = re.compile(
+    r"^(.+?)\s+ne perd pas(?:\s+ou perd de\s+(\d+)\s*(?:buts?|points?|sets?|jeux)?"
+    r"\s*(?:exactement|ou\s*-)?)?\s*$",
+    re.I,
+)
+_RE_PAREN_HCP = re.compile(r"^(.+?)\s*\(\s*([+-]?\d+(?:[.,]\d+)?)\s*\)\s*$")
 
 
 def _norm(s: str) -> str:
@@ -143,22 +157,34 @@ def _first_frame_payload(raw: bytes) -> bytes:
     return raw[5 : 5 + length]
 
 
-def _post_grpc(client: httpx.Client, method: str, payload: bytes, timeout: float = 5.0) -> bytes:
+def _post_grpc(method: str, payload: bytes, timeout: float = 4.0) -> bytes:
+    conn = http.client.HTTPSConnection(BASE_HOST, timeout=timeout, context=_SSL_CTX)
     try:
-        with client.stream("POST", f"{BASE}/{method}", content=_grpc_frame(payload), headers=HEADERS, timeout=timeout) as r:
-            if r.status_code != 200:
-                return b""
-            buf = bytearray()
-            for chunk in r.iter_raw():
-                buf.extend(chunk)
-                if len(buf) >= 5:
-                    ln = struct.unpack(">I", buf[1:5])[0]
-                    if ln > 3_000_000:
-                        return b""
-                    if len(buf) >= 5 + ln:
-                        return _first_frame_payload(bytes(buf[: 5 + ln]))
+        conn.request(
+            "POST",
+            f"{BASE_PATH}/{method}",
+            body=_grpc_frame(payload),
+            headers=HEADERS,
+        )
+        r = conn.getresponse()
+        if r.status != 200:
+            return b""
+        buf = bytearray()
+        while True:
+            chunk = r.read1(65536)
+            if not chunk:
+                break
+            buf.extend(chunk)
+            if len(buf) >= 5:
+                ln = struct.unpack(">I", buf[1:5])[0]
+                if ln > 3_000_000:
+                    return b""
+                if len(buf) >= 5 + ln:
+                    return _first_frame_payload(bytes(buf[: 5 + ln]))
     except Exception:
         return b""
+    finally:
+        conn.close()
     return b""
 
 
@@ -237,7 +263,7 @@ def _parse_detail_offers(frame: bytes) -> list[dict[str, Any]]:
                             for item in _dec_pb(grp).get(1, []):
                                 if not isinstance(item, (bytes, bytearray)):
                                     continue
-                                for cand in (_decode := _dec_pb(item).get(1, []) or [item]):
+                                for cand in (_dec_pb(item).get(1, []) or [item]):
                                     if not isinstance(cand, (bytes, bytearray)):
                                         continue
                                     cs = _dec_pb(cand)
@@ -260,6 +286,55 @@ def _who(name: str, home_n: str, away_n: str) -> str | None:
         return "DOM"
     if n == away_n or (len(away_n) >= 4 and away_n in n and home_n not in n):
         return "EXT"
+    return None
+
+
+def _extract_period_and_body(tn: str) -> tuple[str | None, str]:
+    if "extra gains" in tn or "mi-temps / fin" in tn or "mi temps / fin" in tn:
+        return None, tn
+    if re.search(r"\b(?:periode|period|tiers|set|manche|mi-temps|qt)\s*(?:2|3|4|5)\b", tn):
+        return None, tn
+    m = _RE_PERIOD_PREFIX.match(tn)
+    if m:
+        ord_tok, unit_tok, body = m.group(1).lower(), m.group(2).lower(), m.group(3).strip()
+        if "qt" in unit_tok or not ord_tok.startswith("1"):
+            return None, body
+        if "mi-temps" in unit_tok:
+            return "MT1", body
+        if "set" in unit_tok:
+            return "SET1", body
+        if "periode" in unit_tok or "tiers" in unit_tok:
+            return "P1", body
+        return None, body
+    if any(b in tn for b in ("2eme mi-temps", "2e mi-temps", "2eme set", "2e set", "3eme set", "2eme periode", "3eme periode", "1er qt", "2eme qt", "3eme qt", "4eme qt")):
+        return None, tn
+    if tn.startswith(("1ere mi-temps ", "1re mi-temps ")):
+        return "MT1", tn.split("mi-temps", 1)[1].strip(" -")
+    return "MATCH", tn
+
+
+def _handicap_market_code(body: str, sport: str) -> str | None:
+    if not re.match(
+        r"(?:ecart (?:de (?:buts|points|sets|jeux)(?: entre les equipes)?|entre les equipes)|vainqueur avec handicap)\b",
+        body,
+    ):
+        return None
+    if sport in ("football", "hockey", "handball"):
+        return "HANDICAP" if "point" not in body and "set" not in body and "jeu" not in body else None
+    if sport in ("basket", "football_americain", "rugby"):
+        return "HANDICAP" if "point" in body or "equipes" in body else None
+    if sport == "tennis":
+        if "set" in body:
+            return "SETS_HANDICAP"
+        if "jeu" in body:
+            return "JEUX_HANDICAP"
+        return None
+    if sport == "volley":
+        if "set" in body and "point" not in body:
+            return "SETS_HANDICAP"
+        if "point" in body:
+            return "POINTS_HANDICAP"
+        return None
     return None
 
 
@@ -309,41 +384,102 @@ def _offers_to_quotes(match: dict[str, Any], offers: list[dict[str, Any]], now: 
         tn = _norm(title)
         sels = off["selections"]
 
-        if any(p in tn for p in ("1ere mi temps", "2eme mi temps", "qt", "periode", "1er set", "2eme set", "extra gains")):
+        period, body = _extract_period_and_body(tn)
+        if not period:
             continue
 
-        # Betclic EarlyWin (+2 buts d'avance) = gagnant dès que l'équipe gagne -> comparable à 1N2
-        if "possede 2 buts d avance ou gagne" in tn and sport == "football":
+        # Betclic EarlyWin (+2 buts d'avance)
+        if period == "MATCH" and "possede 2 buts d avance ou gagne" in body and sport == "football":
             for s in sels:
                 q = _who(s["name"], home_n, away_n)
                 if q in ("DOM", "EXT"):
                     add("RESULTAT_1N2", q, s["odds"], period="MATCH", ep=True)
             continue
 
-        if tn.startswith("resultat du match") and "rembours" not in tn and "et" not in tn.split():
-            per = "TEMPS_REG" if sport == "hockey" else "MATCH"
+        if body.startswith("resultat du match") and "rembours" not in body and " & " not in body and " et " not in f" {body} ":
+            per = "TEMPS_REG" if (sport == "hockey" and period == "MATCH") else period
             for s in sels:
                 q = _who(s["name"], home_n, away_n)
                 if q in ("DOM", "NUL", "EXT"):
                     add("RESULTAT_1N2", q, s["odds"], period=per)
-        elif tn.startswith("vainqueur du match") or tn == "vainqueur":
+            continue
+
+        if body.startswith("vainqueur du match") or body in ("vainqueur", "vainqueur du set"):
             for s in sels:
                 q = _who(s["name"], home_n, away_n)
                 if q in ("DOM", "EXT"):
-                    add("VAINQUEUR", q, s["odds"])
-        elif "rembourse si nul" in tn:
+                    add("VAINQUEUR", q, s["odds"], period=period)
+            continue
+
+        if "rembourse si nul" in body:
             for s in sels:
                 q = _who(s["name"], home_n, away_n)
                 if q in ("DOM", "EXT"):
-                    add("DRAW_NO_BET", q, s["odds"])
-        elif tn.startswith("les 2 equipes marquent") and "ou" not in tn and "et" not in tn:
+                    add("DRAW_NO_BET", q, s["odds"], period=period)
+            continue
+
+        if body.startswith("les 2 equipes marquent") and "ou" not in body and "et" not in body and "&" not in body:
             for s in sels:
                 sn = _norm(s["name"])
                 if sn == "oui":
-                    add("BOTH_TEAMS_TO_SCORE", "YES", s["odds"])
+                    add("BOTH_TEAMS_TO_SCORE", "YES", s["odds"], period=period)
                 elif sn == "non":
-                    add("BOTH_TEAMS_TO_SCORE", "NO", s["odds"])
-        elif tn.startswith(("nombre total de buts", "total de points", "nombre total de points")) and "equipe" not in tn:
+                    add("BOTH_TEAMS_TO_SCORE", "NO", s["odds"], period=period)
+            continue
+
+        # Handicaps 2 issues Betclic (« X gagne de N ou + » / « Y ne perd pas ou perd de M ou - »)
+        hcp_mk = _handicap_market_code(body, sport)
+        if hcp_mk:
+            pairs: dict[float, dict[str, float]] = {}
+            for s in sels:
+                sname = _norm(s["name"])
+                mg = _RE_GAGNE.match(sname)
+                mp = _RE_NE_PERD.match(sname) if not mg else None
+                mh = _RE_PAREN_HCP.match(sname) if (not mg and not mp) else None
+                if mg:
+                    team, val = mg.group(1), -(int(mg.group(2)) - 0.5)
+                elif mp:
+                    team, val = mp.group(1), (int(mp.group(2)) if mp.group(2) else 0) + 0.5
+                elif mh:
+                    team = mh.group(1)
+                    val = float(mh.group(2).replace(",", "."))
+                else:
+                    continue
+                oc = _who(team, home_n, away_n)
+                if oc not in ("DOM", "EXT"):
+                    continue
+                home_line = round(val if oc == "DOM" else -val, 3)
+                pairs.setdefault(home_line, {})[oc] = s["odds"]
+            hcp_per = "TEMPS_REG" if (sport == "hockey" and period == "MATCH") else period
+            for hline, pair in pairs.items():
+                if "DOM" in pair and "EXT" in pair:
+                    add(hcp_mk, "DOM", pair["DOM"], line=hline, period=hcp_per)
+                    add(hcp_mk, "EXT", pair["EXT"], line=hline, period=hcp_per)
+            continue
+
+        # Totaux match / équipe / sets / jeux / points
+        is_total_title = (
+            body.startswith(("nombre total de ", "total de ", "nombre de "))
+            or ("plus / moins" in body or "plus/moins" in body)
+        )
+        if is_total_title:
+            is_team_h = len(home_n) >= 3 and home_n in body and away_n not in body
+            is_team_a = len(away_n) >= 3 and away_n in body and home_n not in body
+            if is_team_h:
+                mk_tot = "TOTAL_DOM"
+            elif is_team_a:
+                mk_tot = "TOTAL_EXT"
+            elif "equipe" in body:
+                continue
+            elif sport == "tennis" and ("jeu" in body or "jeux" in body):
+                mk_tot = "JEUX_TOTAL"
+            elif sport in ("tennis", "volley") and "set" in body and "point" not in body:
+                mk_tot = "SETS_TOTAL"
+            elif sport == "volley" and "point" in body:
+                mk_tot = "POINTS_TOTAL"
+            else:
+                mk_tot = "TOTAL"
+
             for s in sels:
                 sn = s["name"].strip().lower()
                 ml = _RE_TOTAL.search(sn)
@@ -351,48 +487,70 @@ def _offers_to_quotes(match: dict[str, Any], offers: list[dict[str, Any]], now: 
                     continue
                 ln = float(ml.group(1).replace(",", "."))
                 if sn.startswith(("+", "plus")):
-                    add("TOTAL", "PLUS", s["odds"], line=ln)
+                    add(mk_tot, "PLUS", s["odds"], line=ln, period=period)
                 elif sn.startswith(("-", "moins")):
-                    add("TOTAL", "MOINS", s["odds"], line=ln)
+                    add(mk_tot, "MOINS", s["odds"], line=ln, period=period)
 
     return quotes
 
 
-def collect_betclic(horizon_h: float = HORIZON_HOURS, timeout_s: float = 18.0) -> FetchResult:
+def collect_betclic(horizon_h: float = HORIZON_HOURS, timeout_s: float = 45.0) -> FetchResult:
     t0 = time.monotonic()
+    deadline = t0 + timeout_s
     now = datetime.now(UTC)
     horizon_dt = now + timedelta(hours=horizon_h)
-    targets: list[dict[str, Any]] = []
+    targets_by_id: dict[int, dict[str, Any]] = {}
     errors: list[str] = []
 
-    with httpx.Client() as client:
-        for sport, slug, max_m in SPORTS_BETCLIC:
-            if time.monotonic() - t0 > timeout_s * 0.45:
+    def _fetch_sport_list(item: tuple[str, str, int, int]) -> tuple[str, list[dict[str, Any]], str | None]:
+        sport, slug, max_m, pages = item
+        found: list[dict[str, Any]] = []
+        for p_idx in range(pages):
+            if time.monotonic() >= t0 + timeout_s * 0.35:
                 break
-            payload = _f_bytes(1, slug) + _f_bytes(2, "fr") + _f_varint(4, 0) + _f_varint(5, 40)
-            frame = _post_grpc(client, "GetMatchesBySportWithNotifications", payload, timeout=4.5)
+            offset = p_idx * 40
+            payload = _f_bytes(1, slug) + _f_bytes(2, "fr") + _f_varint(4, offset) + _f_varint(5, 40)
+            frame = _post_grpc("GetMatchesBySportWithNotifications", payload, timeout=4.5)
             if not frame:
-                errors.append(f"{sport}: vide")
+                if p_idx == 0:
+                    return sport, [], f"{sport}: vide"
+                break
+            ms = _parse_matches_list(frame, sport)
+            valid = [m for m in ms if now < m["kickoff"] <= horizon_dt]
+            found.extend(valid)
+            if len(ms) < 35:
+                break
+        found.sort(key=lambda m: m["kickoff"])
+        return sport, found[:max_m], None
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(_fetch_sport_list, item) for item in SPORTS_BETCLIC]
+        for fut in as_completed(futs):
+            try:
+                _sp, ms, err = fut.result()
+                if err:
+                    errors.append(err)
+                for m in ms:
+                    targets_by_id.setdefault(int(m["id"]), m)
+            except Exception:
                 continue
-            ms = [m for m in _parse_matches_list(frame, sport) if now < m["kickoff"] <= horizon_dt]
-            ms.sort(key=lambda m: m["kickoff"])
-            targets.extend(ms[:max_m])
+
+    targets = sorted(targets_by_id.values(), key=lambda m: m["kickoff"])
 
     def _fetch_one(m: dict[str, Any]) -> list[BookQuote]:
-        if time.monotonic() - t0 > timeout_s - 0.5:
+        if time.monotonic() >= deadline - 1.5:
             return []
-        with httpx.Client() as c_local:
-            ch = _f_varint(1, int(m["id"])) + _f_bytes(2, "fr")
-            fr = _post_grpc(c_local, "GetMatchWithNotification", ch, timeout=4.0)
-            if not fr:
-                return []
-            offers = _parse_detail_offers(fr)
-            return _offers_to_quotes(m, offers, now)
+        ch = _f_varint(1, int(m["id"])) + _f_bytes(2, "fr")
+        fr = _post_grpc("GetMatchWithNotification", ch, timeout=4.0)
+        if not fr:
+            return []
+        offers = _parse_detail_offers(fr)
+        return _offers_to_quotes(m, offers, now)
 
     quotes: list[BookQuote] = []
     seen_matches: set[str] = set()
     if targets:
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=8) as pool:
             futs = [pool.submit(_fetch_one, m) for m in targets]
             for fut in as_completed(futs):
                 try:

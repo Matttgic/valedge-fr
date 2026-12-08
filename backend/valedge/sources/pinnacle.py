@@ -325,9 +325,11 @@ def fetch_single_matchup_fresh(
     api_key: str,
     horizon_h: float = HORIZON_HOURS,
 ) -> dict[str, list[SharpQuote]]:
-    """Stage 2 Sniper : re-interroge /matchups/{id}/markets/straight pour obtenir des prix frais (0–30s)."""
+    """Stage 2 Sniper : re-interroge /matchups/{id}/markets/straight en parallèle (0–30s)."""
     if not matchup_ids:
         return {}
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     now = datetime.now(UTC)
     refreshed: dict[str, list[SharpQuote]] = {}
     headers = {
@@ -336,22 +338,28 @@ def fetch_single_matchup_fresh(
         "Referer": "https://www.pinnacle.com/",
         "X-API-Key": api_key,
     }
-    with httpx.Client(headers=headers, timeout=5.0) as client:
-        for mid, sport in matchup_ids[:25]:
-            parent = matchups_cache.get(mid)
-            if not parent:
-                continue
+
+    def _fetch_one(item: tuple[str, str]) -> tuple[str, list[SharpQuote]]:
+        mid, sport = item
+        parent = matchups_cache.get(mid)
+        if not parent:
+            return mid, []
+        with httpx.Client(headers=headers, timeout=5.0) as client:
+            r = client.get(f"{BASE}/matchups/{mid}/markets/straight")
+            if r.status_code != 200:
+                return mid, []
+            mk_list = r.json()
+            if not isinstance(mk_list, list):
+                return mid, []
+            age_s = extract_cache_age_s(r.headers)
+            rel_mu = [m for m in matchups_cache.values() if str(m.get("id")) == mid or str(m.get("parentId")) == mid]
+            return mid, _parse_markets_for_matchups(rel_mu, mk_list, sport, age_s, now, horizon_h, is_sniper=True)
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = [pool.submit(_fetch_one, item) for item in matchup_ids[:60]]
+        for fut in as_completed(futs):
             try:
-                r = client.get(f"{BASE}/matchups/{mid}/markets/straight")
-                if r.status_code != 200:
-                    continue
-                mk_list = r.json()
-                if not isinstance(mk_list, list):
-                    continue
-                age_s = extract_cache_age_s(r.headers)
-                # Inclut le parent + éventuels sous-matchups déjà en cache
-                rel_mu = [m for m in matchups_cache.values() if str(m.get("id")) == mid or str(m.get("parentId")) == mid]
-                qs = _parse_markets_for_matchups(rel_mu, mk_list, sport, age_s, now, horizon_h, is_sniper=True)
+                mid, qs = fut.result()
                 if qs:
                     refreshed[mid] = qs
             except Exception:

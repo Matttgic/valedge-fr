@@ -14,7 +14,18 @@ from valedge.models import BookQuote, SharpQuote
 _EXCLUDED_RE = re.compile(
     r"corner|carton|\bcards?\b|booking|pair\s*/\s*impair|impair\s*/\s*pair|"
     r"odd\s*/\s*even|even\s*/\s*odd|buteur|\bscorer\b|\bjoueur\b|\bplayer\b|"
-    r"premier\s+but|first\s+goal|last\s+team|race\s+to|prochain\s+but",
+    r"premier\s+but|first\s+goal|last\s+team|race\s+to|prochain\s+but|"
+    r"\b\d{1,2}\s*:\s*\d{2}\s*-\s*\d{1,2}\s*:\s*\d{2}\b|"
+    r"\b\d{1,2}\s*(?:e|eme|ème|st|nd|rd|th)?\s*-\s*\d{1,2}\s*(?:e|eme|ème|st|nd|rd|th)?\s*min|"
+    r"intervalles?|first\s+\d+\s+min|\d+\s+premi[eè]res?\s+min|"
+    r"p[eé]nalt(?:y|ies)|tirs?(?:\s+cadr[eé]s?)?|\bshots?\b|\bfautes?\b|\bfouls?\b|"
+    r"hors[- ]?jeu|offside|coups?\s+francs?|free\s+kick|throw[- ]?in|"
+    r"arr[eê]ts?\b|\bsaves?\b|\baces?\b|double\s+fautes?|double\s+faults?|"
+    r"tie[- ]?break|tirs?\s+au\s+but|penalty\s+shootout|"
+    r"contre\s+son\s+camp|own\s+goal|poteau|woodwork|rempla[cç]ant|substitut|"
+    r"rebonds?|rebounds?|assists?|passes?\s+d[eé]cisives?|3[- ]?points?|three[- ]?points?|power\s+play|"
+    r"balles?\s+de\s+break|break\s+points?|jeux?\s+de\s+service|service\s+games?|"
+    r"double\s+chance|mi-temps\s*/\s*fin|half\s*time\s*/\s*full\s*time|ht\s*/\s*ft",
     re.I,
 )
 

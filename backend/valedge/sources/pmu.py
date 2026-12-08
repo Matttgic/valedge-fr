@@ -1,9 +1,10 @@
-"""Collecteur PMU.fr (API publique Kambi pmusportsfr)."""
+"""Collecteur PMU.fr (API publique Kambi pmusportsfr : group.json + betoffer/event par lots)."""
 from __future__ import annotations
 
 import re
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -22,27 +23,19 @@ from valedge.sources.base import (
 BASE = "https://eu1.offering-api.kambicdn.com/offering/v2018/pmusportsfr"
 PARAMS = {"lang": "fr_FR", "market": "FR", "client_id": "2", "channel_id": "1"}
 
-ENDPOINTS_BY_SPORT: dict[str, list[str]] = {
-    "football": [
-        "listView/football/england/premier_league.json",
-        "listView/football/france/ligue_1.json",
-        "listView/football/france/ligue_2.json",
-        "listView/football/spain/la_liga.json",
-        "listView/football/germany/bundesliga.json",
-        "listView/football/italy/serie_a.json",
-        "listView/football/champions_league.json",
-        "listView/football/europa_league.json",
-        "listView/football.json",
-    ],
-    "tennis": ["listView/tennis.json"],
-    "basket": ["listView/basketball/nba.json", "listView/basketball.json"],
-    "hockey": ["listView/ice_hockey/nhl.json", "listView/ice_hockey.json"],
-    "rugby": ["listView/rugby_union.json"],
-    "handball": ["listView/handball.json"],
-    "volley": ["listView/volleyball.json"],
-    "football_americain": ["listView/american_football/nfl.json", "listView/american_football.json"],
-    "baseball": ["listView/baseball.json"],
-}
+TERMS_TO_SPORTS: tuple[tuple[str, str], ...] = (
+    ("football", "football"),
+    ("tennis", "tennis"),
+    ("basketball", "basket"),
+    ("ice_hockey", "hockey"),
+    ("handball", "handball"),
+    ("volleyball", "volley"),
+    ("rugby_union", "rugby"),
+    ("american_football", "football_americain"),
+    ("baseball", "baseball"),
+)
+
+LEAF_TERMS = frozenset({"football", "tennis", "basketball", "ice_hockey", "handball", "volleyball"})
 
 _ISSUES = {
     "OT_ONE": "DOM",
@@ -63,30 +56,53 @@ _NON_RESULT_RE = re.compile(
 
 
 def _norm(s: str) -> str:
-    return unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower().strip()
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()).strip()
 
 
-def _detect_period(label_fr: str, label_en: str, sport: str, market_code: str) -> str:
+def _detect_period(label_fr: str, label_en: str, sport: str, market_code: str) -> str | None:
     txt = _norm(f"{label_fr} {label_en}")
-    if "mi-temps" in txt or "half time" in txt or "1st half" in txt or "halftime" in txt:
-        if "2e" in txt or "2nd" in txt or "second" in txt:
-            return "MT2"
+    if re.search(r"\d+\s*:\s*\d+", txt):
+        return None
+    if re.search(
+        r"\b(?:(?:2|3|4|5)(?:e|eme|nd|rd|th)?\s+(?:mi-temps|half|periode|period|tiers|set|manche|quart|quarter|qt)|"
+        r"(?:mi-temps|half|periode|period|tiers|set|manche|quart|quarter|qt)\s*(?:2|3|4|5))\b",
+        txt,
+    ):
+        return None
+    if any(q in txt for q in ("quart", "quarter", "inning", "mi-temps/fin", "half time/full time", "ht/ft")):
+        return None
+    if any(
+        q in txt
+        for q in ("mi-temps", "half time", "1st half", "halftime", "1re mi-temps", "1ere mi-temps", "half 1")
+    ):
         return "MT1"
-    if "1re periode" in txt or "1st period" in txt or "premiere periode" in txt:
+    if any(
+        q in txt
+        for q in (
+            "1re periode",
+            "1ere periode",
+            "1st period",
+            "premiere periode",
+            "1er tiers",
+            "periode 1",
+            "period 1",
+            "tiers 1",
+        )
+    ):
         return "P1"
-    if "2e periode" in txt or "2nd period" in txt:
-        return "P2"
-    if "3e periode" in txt or "3rd period" in txt:
-        return "P3"
-    if "1er set" in txt or "1st set" in txt:
+    if any(q in txt for q in ("1er set", "1st set", "set 1", "1re manche", "1ere manche", "manche 1")):
         return "SET1"
-    if "2e set" in txt or "2nd set" in txt:
-        return "SET2"
     if sport == "hockey" and market_code == "RESULTAT_1N2":
         return "TEMPS_REG"
     if sport in ("hockey", "basket") and ("temps reglementaire" in txt or "regular time" in txt):
         return "TEMPS_REG"
     return "MATCH"
+
+
+_EXCLUDED_OCCURRENCES = frozenset({
+    "CORNERS", "CORNER", "CARDS", "CARD", "BOOKINGS", "BOOKING",
+    "PENALTIES", "PENALTY", "SHOTS", "FOULS", "OFFSIDES", "THROW_INS", "FREE_KICKS", "ACES",
+})
 
 
 def _parse_offer(
@@ -99,7 +115,7 @@ def _parse_offer(
     label_fr = str(crit.get("label") or "")
     label_en = str(crit.get("englishLabel") or label_fr)
     occ = str(crit.get("occurrenceType") or "").upper()
-    if occ in ("CORNERS", "CORNER", "CARDS", "CARD", "BOOKINGS", "BOOKING"):
+    if occ in _EXCLUDED_OCCURRENCES:
         return []
     if is_excluded_market(f"{label_fr} {label_en}"):
         return []
@@ -108,11 +124,10 @@ def _parse_offer(
     if offer_type.startswith("Player"):
         return []
 
-    en_low = label_en.lower()
-    fr_low = label_fr.lower()
-    if "et" in fr_low.split() or "and" in en_low.split() or "ou" in fr_low.split():
-        if "rembours" not in fr_low:
-            return []
+    en_low = _norm(label_en)
+    fr_low = _norm(label_fr)
+    if (" et " in f" {fr_low} " or " and " in f" {en_low} " or " ou " in f" {fr_low} ") and "rembours" not in fr_low:
+        return []
 
     home = str(ev.get("homeName") or "").strip()
     away = str(ev.get("awayName") or "").strip()
@@ -122,29 +137,59 @@ def _parse_offer(
     if not kickoff:
         return []
 
+    home_n = _norm(home)
+    away_n = _norm(away)
+    outcomes_raw = offer.get("outcomes") or []
+
     market_code: str | None = None
     if offer_type == "Match" and not _NON_RESULT_RE.search(f"{label_en} {label_fr}"):
-        n_outcomes = len(offer.get("outcomes") or [])
-        market_code = "RESULTAT_1N2" if n_outcomes == 3 else "VAINQUEUR"
-    elif "both teams to score" in en_low or "les deux equipes marquent" in _norm(label_fr):
-        if "au moins" not in _norm(label_fr) and "at least" not in en_low:
+        market_code = "RESULTAT_1N2" if len(outcomes_raw) == 3 else "VAINQUEUR"
+    elif "both teams to score" in en_low or "les deux equipes marquent" in fr_low:
+        if "au moins" not in fr_low and "at least" not in en_low:
             market_code = "BOTH_TEAMS_TO_SCORE"
-    elif "draw no bet" in en_low or "rembours" in _norm(label_fr):
+    elif "draw no bet" in en_low or "rembours" in fr_low:
         market_code = "DRAW_NO_BET"
-    elif offer_type == "Over/Under" or en_low.startswith("total"):
-        if "par " in fr_low or " by " in en_low or "equipe" in _norm(label_fr):
+    elif offer_type == "Over/Under" or en_low.startswith("total") or fr_low.startswith("total"):
+        if len(outcomes_raw) != 2:
             return []
-        if "set" in en_low and "point" not in en_low and "game" not in en_low:
+        is_home_tot = (
+            (len(home_n) >= 3 and home_n in fr_low and away_n not in fr_low)
+            or (len(home_n) >= 3 and home_n in en_low and away_n not in en_low)
+            or "equipe a domicile" in fr_low
+            or "home team" in en_low
+        )
+        is_away_tot = (
+            (len(away_n) >= 3 and away_n in fr_low and home_n not in fr_low)
+            or (len(away_n) >= 3 and away_n in en_low and home_n not in en_low)
+            or "equipe a l'exterieur" in fr_low
+            or "equipe visiteuse" in fr_low
+            or "away team" in en_low
+        )
+        if is_home_tot and not is_away_tot:
+            market_code = "TOTAL_DOM"
+        elif is_away_tot and not is_home_tot:
+            market_code = "TOTAL_EXT"
+        elif "par " in fr_low or " by " in en_low or "equipe" in fr_low or "team" in en_low:
+            return []
+        elif sport == "tennis" and "set" in en_low and "point" not in en_low and "game" not in en_low:
             market_code = "SETS_TOTAL"
         elif sport == "tennis" and ("jeu" in fr_low or "game" in en_low):
             market_code = "JEUX_TOTAL"
+        elif sport == "volley" and "set" in en_low and "point" not in en_low:
+            market_code = "SETS_TOTAL"
+        elif sport == "volley" and "point" in f"{fr_low} {en_low}":
+            market_code = "POINTS_TOTAL"
         else:
             market_code = "TOTAL"
-    elif offer_type == "Handicap" or en_low == "handicap":
-        if "game" in en_low or "jeu" in fr_low:
+    elif offer_type == "Handicap" or "handicap" in en_low or "handicap" in fr_low:
+        if len(outcomes_raw) != 2:
+            return []
+        if sport == "tennis" and ("game" in en_low or "jeu" in fr_low):
             market_code = "JEUX_HANDICAP"
-        elif "set" in en_low:
+        elif "set" in en_low and "point" not in en_low:
             market_code = "SETS_HANDICAP"
+        elif sport == "volley" and "point" in f"{fr_low} {en_low}":
+            market_code = "POINTS_HANDICAP"
         else:
             market_code = "HANDICAP"
 
@@ -152,12 +197,15 @@ def _parse_offer(
         return []
 
     period = _detect_period(label_fr, label_en, sport, market_code)
+    if not period:
+        return []
+
     eid = str(ev.get("id"))
     league = str(ev.get("group") or "")
     url, sec_url = build_bookmaker_links("pmu", eid, sport, league, home, away)
 
     out: list[BookQuote] = []
-    for o in offer.get("outcomes") or []:
+    for o in outcomes_raw:
         if not isinstance(o, dict) or o.get("status") not in (None, "OPEN"):
             continue
         raw_odds = o.get("odds")
@@ -177,10 +225,11 @@ def _parse_offer(
                 continue
         if market_code.endswith("HANDICAP") and line is None:
             continue
-        if market_code.endswith("TOTAL") and line is None:
-            continue
-        if market_code == "HANDICAP" and oc == "EXT" and line is not None:
-            # Chez Kambi, line est sur le participant lui-même -> on normalise sur le handicap domicile
+        if market_code.endswith("TOTAL") or market_code in ("TOTAL_DOM", "TOTAL_EXT"):
+            if line is None:
+                continue
+        if market_code.endswith("HANDICAP") and oc == "EXT" and line is not None:
+            # Chez Kambi, line est sur le participant lui-même -> normalisé sur le handicap domicile
             line = -line
 
         out.append(
@@ -206,47 +255,178 @@ def _parse_offer(
     return out
 
 
-def collect_pmu(horizon_h: float = HORIZON_HOURS, timeout_s: float = 18.0) -> FetchResult:
+def _extract_group_leaves(doc: dict[str, Any], allowed_terms: set[str]) -> list[tuple[str, str]]:
+    root = doc.get("group") if isinstance(doc.get("group"), dict) else doc
+    leaves: list[tuple[str, str]] = []
+
+    def walk(node: Any, path: str) -> None:
+        if isinstance(node, list):
+            for child in node:
+                walk(child, path)
+            return
+        if not isinstance(node, dict):
+            return
+        tk = node.get("termKey")
+        nxt = f"{path}/{tk}" if tk else path
+        children = [g for g in (node.get("groups") or []) if isinstance(g, dict)]
+        clean = nxt.strip("/")
+        term = clean.split("/", 1)[0] if clean else ""
+        if node.get("sport") and tk and node.get("eventCount") and not children and term in allowed_terms and "/" in clean:
+            parts = [p for p in clean.split("/") if p]
+            while len(parts) < 4:
+                parts.append("all")
+            leaves.append((term, f"listView/{'/'.join(parts)}/matches.json"))
+        for child in children:
+            walk(child, nxt)
+
+    walk(root, "")
+    return leaves
+
+
+def collect_pmu(horizon_h: float = HORIZON_HOURS, timeout_s: float = 50.0) -> FetchResult:
     t0 = time.monotonic()
+    deadline = t0 + timeout_s
     now = datetime.now(UTC)
     horizon_dt = now + timedelta(hours=horizon_h)
     quotes: list[BookQuote] = []
     seen_keys: set[tuple] = set()
     seen_matches: set[str] = set()
     errors: list[str] = []
+    rate_limited = False
 
-    with httpx.Client(headers={"Accept": "application/json", "User-Agent": "Mozilla/5.0"}, timeout=7.0) as client:
-        for sport, paths in ENDPOINTS_BY_SPORT.items():
-            for path in paths:
-                if time.monotonic() - t0 > timeout_s:
+    events_by_id: dict[str, tuple[str, dict[str, Any], datetime]] = {}
+    term_to_sport = dict(TERMS_TO_SPORTS)
+    headers = {"Accept": "application/json", "User-Agent": "Mozilla/5.0"}
+
+    def _ingest_list_doc(doc: dict[str, Any], sport: str) -> None:
+        for wrap in doc.get("events") or []:
+            if not isinstance(wrap, dict):
+                continue
+            ev = wrap.get("event") or {}
+            eid = str(ev.get("id") or "")
+            if not eid or ev.get("state") != "NOT_STARTED":
+                continue
+            ko = parse_utc_dt(ev.get("start"))
+            if not ko or ko <= now or ko > horizon_dt:
+                continue
+            events_by_id.setdefault(eid, (sport, ev, ko))
+            for off in wrap.get("betOffers") or []:
+                for q in _parse_offer(off, ev, sport, now):
+                    key = (q.match_id, q.market, q.period, q.line, q.outcome)
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        seen_matches.add(q.match_id)
+                        quotes.append(q)
+
+    # Phase A : listView globale + feuilles group.json
+    leaf_paths: list[tuple[str, str]] = []
+    with httpx.Client(
+        headers=headers,
+        timeout=6.5,
+        limits=httpx.Limits(max_connections=8, max_keepalive_connections=8),
+    ) as client:
+        for term, sport in TERMS_TO_SPORTS:
+            if time.monotonic() >= t0 + timeout_s * 0.22 or rate_limited:
+                break
+            try:
+                r = client.get(f"{BASE}/listView/{term}/all/all/all/matches.json", params=PARAMS)
+                if r.status_code == 429:
+                    rate_limited = True
+                    errors.append("HTTP 429")
                     break
-                try:
-                    r = client.get(f"{BASE}/{path}", params=PARAMS)
-                    if r.status_code == 429:
-                        errors.append("HTTP 429")
-                        break
-                    if r.status_code != 200:
+                if r.status_code == 200:
+                    _ingest_list_doc(r.json(), sport)
+            except Exception as exc:
+                errors.append(f"{sport}: {type(exc).__name__}")
+
+        if not rate_limited and time.monotonic() < t0 + timeout_s * 0.25:
+            try:
+                rg = client.get(f"{BASE}/group.json", params=PARAMS)
+                if rg.status_code == 200:
+                    all_leaves = _extract_group_leaves(rg.json(), set(LEAF_TERMS))
+                    buckets: dict[str, list[tuple[str, str]]] = {}
+                    for term, path in all_leaves:
+                        buckets.setdefault(term, []).append((term, path))
+                    max_len = max((len(v) for v in buckets.values()), default=0)
+                    for i in range(max_len):
+                        for term in ("tennis", "basketball", "ice_hockey", "football", "handball", "volleyball"):
+                            lst = buckets.get(term) or []
+                            if i < len(lst):
+                                leaf_paths.append(lst[i])
+                    leaf_paths = leaf_paths[:18]
+            except Exception:
+                pass
+
+        if leaf_paths and not rate_limited and time.monotonic() < t0 + timeout_s * 0.30:
+            def _fetch_leaf(item: tuple[str, str]) -> tuple[str, dict[str, Any] | None, int]:
+                term, path = item
+                if time.monotonic() >= t0 + timeout_s * 0.35:
+                    return term, None, 0
+                r = client.get(f"{BASE}/{path}", params=PARAMS)
+                if r.status_code == 429:
+                    return term, None, 429
+                return term, (r.json() if r.status_code == 200 else None), r.status_code
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(_fetch_leaf, item) for item in leaf_paths]
+                for fut in as_completed(futs):
+                    try:
+                        term, doc, st = fut.result()
+                        if st == 429:
+                            rate_limited = True
+                            break
+                        if doc:
+                            _ingest_list_doc(doc, term_to_sport[term])
+                    except Exception:
                         continue
-                    doc = r.json()
-                    for wrap in doc.get("events") or []:
-                        if not isinstance(wrap, dict):
+
+        # Phase B : détail complet par lots de 10 événements (Totaux, Handicaps, BTTS, DNB, MT1, etc.)
+        ordered_events = sorted(events_by_id.items(), key=lambda kv: kv[1][2])[:350]
+        batches = [ordered_events[i : i + 10] for i in range(0, len(ordered_events), 10)]
+
+        if batches and not rate_limited and time.monotonic() < deadline - 2.0:
+            def _fetch_batch(batch: list[tuple[str, tuple[str, dict[str, Any], datetime]]]) -> tuple[list[tuple[str, tuple[str, dict[str, Any], datetime]]], dict[str, Any] | None, int]:
+                if time.monotonic() >= deadline - 1.8:
+                    return batch, None, 0
+                ids = ",".join(eid for eid, _ in batch)
+                r = client.get(f"{BASE}/betoffer/event/{ids}.json", params=PARAMS)
+                if r.status_code == 429:
+                    return batch, None, 429
+                return batch, (r.json() if r.status_code == 200 else None), r.status_code
+
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futs = [pool.submit(_fetch_batch, b) for b in batches]
+                for fut in as_completed(futs):
+                    try:
+                        batch, doc, st = fut.result()
+                        if st == 429:
+                            rate_limited = True
                             continue
-                        ev = wrap.get("event") or {}
-                        if ev.get("state") != "NOT_STARTED":
+                        if not isinstance(doc, dict):
                             continue
-                        ko = parse_utc_dt(ev.get("start"))
-                        if not ko or ko <= now or ko > horizon_dt:
-                            continue
-                        offers = wrap.get("betOffers") or []
-                        for off in offers:
+                        batch_meta = {eid: (sport, ev) for eid, (sport, ev, _ko) in batch}
+                        fresh_evs = {
+                            str(e.get("id")): e
+                            for e in (doc.get("events") or [])
+                            if isinstance(e, dict) and e.get("id")
+                        }
+                        for off in doc.get("betOffers") or []:
+                            if not isinstance(off, dict):
+                                continue
+                            ev_id = str(off.get("eventId") or "")
+                            meta = batch_meta.get(ev_id)
+                            if not meta:
+                                continue
+                            sport, fallback_ev = meta
+                            ev = fresh_evs.get(ev_id) or fallback_ev
                             for q in _parse_offer(off, ev, sport, now):
                                 key = (q.match_id, q.market, q.period, q.line, q.outcome)
                                 if key not in seen_keys:
                                     seen_keys.add(key)
                                     seen_matches.add(q.match_id)
                                     quotes.append(q)
-                except Exception as exc:
-                    errors.append(f"{sport}: {type(exc).__name__}")
+                    except Exception:
+                        continue
 
     latency = int((time.monotonic() - t0) * 1000)
     return FetchResult(

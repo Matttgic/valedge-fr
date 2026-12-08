@@ -57,11 +57,17 @@ MARKET_TYPES = [
     "TotalPointsOver/Under",
     "TotalGamesOver/Under",
     "AsianHandicap",
+    "Handicap",
     "MatchHandicap",
     "MatchHandicap2",
     "BothTeamsToScore",
     "DrawNoBet",
     "MatchResultEP",
+    "Team1OverUnder",
+    "Team2OverUnder",
+    "HalfTimeResult",
+    "TotalbySets",
+    "FirstHalfOverUnder",
 ]
 
 
@@ -132,11 +138,12 @@ def _parse_game_markets(
         if not isinstance(m, dict):
             continue
         tp = str(m.get("type") or "").strip()
+        mname_raw = str(m.get("name") or "").lower()
         base_val = safe_float(m.get("base"))
-        evs = (m.get("event") or {}).values() if isinstance(m.get("event"), dict) else (m.get("event") or [])
+        evs = list((m.get("event") or {}).values()) if isinstance(m.get("event"), dict) else list(m.get("event") or [])
 
-        if tp == "P1XP2":
-            per = "TEMPS_REG" if sport == "hockey" else "MATCH"
+        if tp in ("P1XP2", "HalfTimeResult"):
+            per = "MT1" if tp == "HalfTimeResult" else ("TEMPS_REG" if sport == "hockey" else "MATCH")
             for ev in evs:
                 odds = safe_odds(ev.get("price"))
                 et = str(ev.get("type") or "")
@@ -163,20 +170,58 @@ def _parse_game_markets(
                 oc = {"P1": "DOM", "W1": "DOM", "P2": "EXT", "W2": "EXT"}.get(et)
                 if odds and oc:
                     add("DRAW_NO_BET", "MATCH", None, oc, odds)
-        elif tp in ("OverUnder", "MatchTotal", "MatchTotal2", "TotalPointsOver/Under", "TotalGamesOver/Under"):
+        elif tp in (
+            "OverUnder",
+            "MatchTotal",
+            "MatchTotal2",
+            "TotalPointsOver/Under",
+            "TotalGamesOver/Under",
+            "FirstHalfOverUnder",
+            "TotalbySets",
+            "Team1OverUnder",
+            "Team2OverUnder",
+        ):
             if base_val is None:
                 continue
-            mname = "JEUX_TOTAL" if (sport == "tennis" or tp == "TotalGamesOver/Under") else "TOTAL"
+            per = "MT1" if tp == "FirstHalfOverUnder" else "MATCH"
+            if tp == "Team1OverUnder":
+                mname = "TOTAL_DOM"
+            elif tp == "Team2OverUnder":
+                mname = "TOTAL_EXT"
+            elif tp == "TotalbySets" or (sport == "tennis" and "set" in mname_raw):
+                mname = "SETS_TOTAL"
+            elif sport == "tennis" or tp == "TotalGamesOver/Under":
+                mname = "JEUX_TOTAL"
+            elif sport == "volley" and tp == "TotalPointsOver/Under":
+                mname = "POINTS_TOTAL"
+            else:
+                mname = "TOTAL"
             for ev in evs:
                 odds = safe_odds(ev.get("price"))
                 et = str(ev.get("type") or "").lower()
                 nm = str(ev.get("name") or "").lower()
                 oc = "PLUS" if (et == "over" or "plus" in nm) else ("MOINS" if (et == "under" or "moins" in nm) else None)
                 if odds and oc:
-                    add(mname, "MATCH", base_val, oc, odds)
-        elif tp in ("AsianHandicap", "MatchHandicap", "MatchHandicap2"):
-            if sport in ("tennis", "volley"):
+                    add(mname, per, base_val, oc, odds)
+        elif tp in ("AsianHandicap", "Handicap", "MatchHandicap", "MatchHandicap2"):
+            if len(evs) != 2:
                 continue
+            if sport == "tennis":
+                if "set" in mname_raw:
+                    mname = "SETS_HANDICAP"
+                elif "jeu" in mname_raw or "game" in mname_raw:
+                    mname = "JEUX_HANDICAP"
+                else:
+                    continue
+            elif sport == "volley":
+                if "set" in mname_raw and "point" not in mname_raw:
+                    mname = "SETS_HANDICAP"
+                elif "point" in mname_raw:
+                    mname = "POINTS_HANDICAP"
+                else:
+                    continue
+            else:
+                mname = "HANDICAP"
             home_ev = next((e for e in evs if str(e.get("type") or "").lower() in ("home", "p1", "w1")), None)
             away_ev = next((e for e in evs if str(e.get("type") or "").lower() in ("away", "p2", "w2")), None)
             home_line = safe_float(home_ev.get("base")) if isinstance(home_ev, dict) and home_ev.get("base") is not None else base_val
@@ -190,7 +235,7 @@ def _parse_game_markets(
                 et = str(ev.get("type") or "").lower()
                 oc = "DOM" if et in ("home", "p1", "w1") else ("EXT" if et in ("away", "p2", "w2") else None)
                 if odds and oc:
-                    add("HANDICAP", "MATCH", home_line, oc, odds)
+                    add(mname, "MATCH", home_line, oc, odds)
         elif tp == "BothTeamsToScore":
             for ev in evs:
                 odds = safe_odds(ev.get("price"))
@@ -210,7 +255,7 @@ def _parse_game_markets(
     return quotes
 
 
-def collect_betconstruct(site_key: str, horizon_h: float = HORIZON_HOURS, timeout_s: float = 16.0) -> FetchResult:
+def collect_betconstruct(site_key: str, horizon_h: float = HORIZON_HOURS, timeout_s: float = 35.0) -> FetchResult:
     cfg = SITES[site_key]
     t0 = time.monotonic()
     deadline = t0 + timeout_s
@@ -251,12 +296,12 @@ def collect_betconstruct(site_key: str, horizon_h: float = HORIZON_HOURS, timeou
                     },
                     "where": {
                         "sport": {"alias": {"@in": list(SPORTS_BC.keys())}},
-                        "game": {"type": 0, "start_ts": {"@gt": now_ts, "@lt": max_ts}},
+                        "game": {"type": {"@in": [0, 2]}, "start_ts": {"@gt": now_ts, "@lt": max_ts}},
                     },
                 },
                 "rid": "games",
             },
-            min(deadline, time.monotonic() + 6.0),
+            min(deadline, time.monotonic() + 7.0),
         )
 
         games_meta: dict[int, tuple[str, str, dict]] = {}
@@ -275,11 +320,11 @@ def collect_betconstruct(site_key: str, horizon_h: float = HORIZON_HOURS, timeou
                     if isinstance(g, dict) and g.get("id") and g.get("team1_name") and g.get("team2_name"):
                         games_meta[int(g["id"])] = (sport_norm, league, g)
 
-        sorted_games = sorted(games_meta.items(), key=lambda x: float(x[1][2].get("start_ts") or 0.0))[:140]
-        for idx in range(0, len(sorted_games), 25):
+        sorted_games = sorted(games_meta.items(), key=lambda x: float(x[1][2].get("start_ts") or 0.0))[:420]
+        for idx in range(0, len(sorted_games), 30):
             if time.monotonic() >= deadline - 1.5:
                 break
-            batch_ids = [gid for gid, _ in sorted_games[idx : idx + 25]]
+            batch_ids = [gid for gid, _ in sorted_games[idx : idx + 30]]
             try:
                 rep_m = _ws_req(
                     ws,
@@ -299,7 +344,7 @@ def collect_betconstruct(site_key: str, horizon_h: float = HORIZON_HOURS, timeou
                         },
                         "rid": f"m_{idx}",
                     },
-                    min(deadline, time.monotonic() + 4.5),
+                    min(deadline, time.monotonic() + 5.0),
                 )
             except TimeoutError:
                 continue

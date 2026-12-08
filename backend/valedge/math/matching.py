@@ -231,6 +231,19 @@ def team_similarity(name_a: str | None, name_b: str | None, sport: str = "") -> 
     return max(seq_ratio, 0.55 * jaccard + 0.45 * seq_ratio, 0.85 * fuzzy_score if fuzzy_score == 1.0 else 0.0)
 
 
+def extract_category_flags(home: str, away: str, league: str = "") -> tuple[bool, frozenset[str]]:
+    """Retourne `(is_women, youth_reserve_markers)` combinés depuis domicile, extérieur et ligue."""
+    _, hw, hy, _ = normalize_team(home)
+    _, aw, ay, _ = normalize_team(away)
+    lg = unicodedata.normalize("NFKD", league or "").encode("ascii", "ignore").decode().lower().strip()
+    lg = _RE_UNDER.sub(r"u\1", lg)
+    lg = re.sub(r"\((\d{2})\)", r" u\1", lg)
+    lg_women = bool(_RE_WOMEN.search(lg))
+    lg_words = re.sub(r"[^a-z0-9 ]+", " ", lg).split()
+    lg_youth = frozenset(_RESERVE_MAP.get(w, w) for w in lg_words if _RE_YOUTH_WORD.match(w))
+    return (hw or aw or lg_women), (hy | ay | lg_youth)
+
+
 def match_pair_score(
     home_a: str,
     away_a: str,
@@ -241,6 +254,8 @@ def match_pair_score(
     sport: str,
     min_side: float = 0.72,
     min_avg: float = 0.80,
+    league_a: str = "",
+    league_b: str = "",
 ) -> tuple[float, bool] | None:
     """Évalue si deux rencontres désignent le même match.
 
@@ -249,6 +264,8 @@ def match_pair_score(
     """
     max_dt_s = 120 * 60 if sport == "tennis" else 90 * 60
     if abs((kickoff_a - kickoff_b).total_seconds()) > max_dt_s:
+        return None
+    if extract_category_flags(home_a, away_a, league_a) != extract_category_flags(home_b, away_b, league_b):
         return None
 
     sh_dir = team_similarity(home_a, home_b, sport=sport)
@@ -268,9 +285,15 @@ def match_pair_score(
     return None
 
 
-def canonical_match_key(sport: str, home: str, away: str, kickoff: datetime) -> str:
+def canonical_match_key(sport: str, home: str, away: str, kickoff: datetime, league: str = "") -> str:
     """Clé canonique déterministe pour regrouper un match multi-bookmakers ANJ."""
     _, _, _, h_clean = normalize_team(home)
     _, _, _, a_clean = normalize_team(away)
     bucket_date = kickoff.strftime("%Y-%m-%d")
-    return f"{sport}|{bucket_date}|{h_clean}|{a_clean}"
+    is_women, youth_markers = extract_category_flags(home, away, league)
+    suffix = ""
+    if is_women:
+        suffix += "|w"
+    if youth_markers:
+        suffix += f"|y:{','.join(sorted(youth_markers))}"
+    return f"{sport}|{bucket_date}|{h_clean}|{a_clean}{suffix}"

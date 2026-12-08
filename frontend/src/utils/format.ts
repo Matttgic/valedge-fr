@@ -26,6 +26,8 @@ export const MARKET_NAMES: Record<string, string> = {
   JEUX_HANDICAP: "Handicap Jeux",
   SETS_TOTAL: "Total Sets",
   SETS_HANDICAP: "Handicap Sets",
+  POINTS_TOTAL: "Total Points",
+  POINTS_HANDICAP: "Handicap Points",
 };
 
 export const ANJ_BOOKS_ORDER = [

@@ -48,6 +48,8 @@ MARKETS_LABELS: dict[str, str] = {
     "JEUX_HANDICAP": "Handicap de jeux",
     "SETS_TOTAL": "Total de sets",
     "SETS_HANDICAP": "Handicap de sets",
+    "POINTS_TOTAL": "Total de points",
+    "POINTS_HANDICAP": "Handicap de points",
 }
 
 # Seuils calibrés (issus de l'audit empirique cotes-value)

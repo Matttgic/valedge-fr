@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 import time
+import unicodedata
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -35,6 +36,10 @@ PAGES: dict[str, str] = {
 
 _RE_HANDICAP = re.compile(r"^\(([+-]?\d+(?:[.,]\d+)?)\)\s*(.+)$")
 _RE_NUM = re.compile(r"[-+]?\d+(?:[.,]\d+)?")
+
+
+def _norm(s: str) -> str:
+    return re.sub(r"\s+", " ", unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()).strip()
 
 
 class _JSLiteralParser:
@@ -369,6 +374,14 @@ def _parse_event_quotes(ev: dict[str, Any], now: datetime, horizon_dt: datetime)
             continue
         style = str(mk.get("selection_order_type") or "")
         l_low = label.casefold()
+        lnorm = _norm(label)
+        home_n = _norm(home)
+        away_n = _norm(away)
+        if any(
+            p in lnorm
+            for p in ("mi-temps", "periode", "period", "tiers", "quart", "manche", "1er set", "2e set", "set 1", "set 2")
+        ) or re.search(r"\bqt\b", lnorm):
+            continue
         sels = bets[0].get("selections") or []
 
         market_code: str | None = None
@@ -377,7 +390,30 @@ def _parse_event_quotes(ev: dict[str, Any], now: datetime, horizon_dt: datetime)
         elif style in ("12", "winner", "head_to_head") or ("vainqueur" in l_low and "set" not in l_low):
             market_code = "VAINQUEUR"
         elif style == "over_under":
-            market_code = "TOTAL"
+            if len(sels) != 2:
+                continue
+            if (
+                "equipe" in lnorm
+                or (len(home_n) >= 3 and home_n in lnorm)
+                or (len(away_n) >= 3 and away_n in lnorm)
+            ):
+                continue
+            if sport == "tennis":
+                if "set" in lnorm:
+                    market_code = "SETS_TOTAL"
+                elif "jeu" in lnorm:
+                    market_code = "JEUX_TOTAL"
+                else:
+                    continue
+            elif sport == "volley":
+                if "set" in lnorm and "point" not in lnorm:
+                    market_code = "SETS_TOTAL"
+                elif "point" in lnorm:
+                    market_code = "POINTS_TOTAL"
+                else:
+                    continue
+            else:
+                market_code = "TOTAL"
         elif style == "yes_no" and "marquent" in l_low and "au moins" not in l_low:
             market_code = "BOTH_TEAMS_TO_SCORE"
 
@@ -405,7 +441,7 @@ def _parse_event_quotes(ev: dict[str, Any], now: datetime, horizon_dt: datetime)
                     oc = "EXT"
             elif market_code == "BOTH_TEAMS_TO_SCORE":
                 oc = "YES" if slow == "oui" else ("NO" if slow == "non" else None)
-            elif market_code == "TOTAL":
+            elif market_code in ("TOTAL", "JEUX_TOTAL", "SETS_TOTAL", "POINTS_TOTAL"):
                 if "plus" in slow:
                     oc = "PLUS"
                 elif "moins" in slow:
@@ -441,8 +477,9 @@ def _parse_event_quotes(ev: dict[str, Any], now: datetime, horizon_dt: datetime)
     return quotes
 
 
-def collect_netbet(horizon_h: float = HORIZON_HOURS, timeout_s: float = 18.0) -> FetchResult:
+def collect_netbet(horizon_h: float = HORIZON_HOURS, timeout_s: float = 35.0) -> FetchResult:
     t0 = time.monotonic()
+    deadline = t0 + timeout_s
     now = datetime.now(UTC)
     horizon_dt = now + timedelta(hours=horizon_h)
     quotes: list[BookQuote] = []
@@ -450,59 +487,73 @@ def collect_netbet(horizon_h: float = HORIZON_HOURS, timeout_s: float = 18.0) ->
     seen_matches: set[str] = set()
     errors: list[str] = []
 
-    sess = Session(impersonate="chrome")
-    extra_foot_paths: list[str] = []
+    comp_limits = {"football": 8, "tennis": 5, "basket": 4, "hockey": 3}
+    headers = {"Accept": "text/html", "Accept-Language": "fr-FR,fr;q=0.9", "Referer": BASE + "/"}
+    extra_targets: list[tuple[str, str]] = []
+    seen_urls: set[str] = set()
 
-    for sport, path in PAGES.items():
-        if time.monotonic() - t0 > timeout_s:
-            break
+    def _ingest_events(events: list[dict[str, Any]]) -> None:
+        for ev in events:
+            for q in _parse_event_quotes(ev, now, horizon_dt):
+                key = (q.match_id, q.market, q.period, q.line, q.outcome)
+                if key not in seen_keys:
+                    seen_keys.add(key)
+                    seen_matches.add(q.match_id)
+                    quotes.append(q)
+
+    def _fetch_sport(item: tuple[str, str]) -> tuple[str, list[dict[str, Any]], list[str], str | None]:
+        sport, path = item
+        if time.monotonic() >= t0 + timeout_s * 0.45:
+            return sport, [], [], None
+        s = Session(impersonate="chrome")
         try:
-            r = sess.get(
-                f"{BASE}{path}",
-                timeout=7,
-                headers={"Accept": "text/html", "Accept-Language": "fr-FR,fr;q=0.9", "Referer": BASE + "/"},
-            )
+            r = s.get(f"{BASE}{path}", timeout=7, headers=headers)
             if r.status_code != 200:
-                errors.append(f"{sport}: HTTP {r.status_code}")
-                continue
+                return sport, [], [], f"{sport}: HTTP {r.status_code}"
             state = _parse_nuxt_state(r.text)
             if not state:
-                continue
-            if sport == "football":
-                extra_foot_paths = _top_competition_links(state, limit=3)
-            for ev in _extract_events(state, sport):
-                for q in _parse_event_quotes(ev, now, horizon_dt):
-                    key = (q.match_id, q.market, q.period, q.line, q.outcome)
-                    if key not in seen_keys:
-                        seen_keys.add(key)
-                        seen_matches.add(q.match_id)
-                        quotes.append(q)
+                return sport, [], [], None
+            links = _top_competition_links(state, limit=comp_limits[sport]) if sport in comp_limits else []
+            return sport, _extract_events(state, sport), links, None
         except Exception as exc:
-            errors.append(f"{sport}: {type(exc).__name__}")
+            return sport, [], [], f"{sport}: {type(exc).__name__}"
 
-    for path in extra_foot_paths:
-        if time.monotonic() - t0 > timeout_s:
-            break
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(_fetch_sport, item) for item in PAGES.items()]
+        for fut in as_completed(futs):
+            sport, evs, links, err = fut.result()
+            if err:
+                errors.append(err)
+            _ingest_events(evs)
+            for lnk in links:
+                if lnk not in seen_urls:
+                    seen_urls.add(lnk)
+                    extra_targets.append((sport, lnk))
+
+    def _fetch_comp(item: tuple[str, str]) -> list[dict[str, Any]]:
+        sport, path = item
+        if time.monotonic() >= deadline - 1.5:
+            return []
+        s = Session(impersonate="chrome")
         try:
-            r = sess.get(
-                f"{BASE}{path}",
-                timeout=6,
-                headers={"Accept": "text/html", "Accept-Language": "fr-FR,fr;q=0.9", "Referer": BASE + "/football"},
-            )
+            r = s.get(f"{BASE}{path}", timeout=6.5, headers={**headers, "Referer": f"{BASE}{PAGES.get(sport, '/football')}"})
             if r.status_code != 200:
-                continue
+                return []
             state = _parse_nuxt_state(r.text)
-            if not state:
-                continue
-            for ev in _extract_events(state, "football"):
-                for q in _parse_event_quotes(ev, now, horizon_dt):
-                    key = (q.match_id, q.market, q.period, q.line, q.outcome)
-                    if key not in seen_keys:
-                        seen_keys.add(key)
-                        seen_matches.add(q.match_id)
-                        quotes.append(q)
+            return _extract_events(state, sport) if state else []
         except Exception:
-            continue
+            return []
+
+    if extra_targets and time.monotonic() < deadline - 2.0:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(_fetch_comp, item) for item in extra_targets]
+            for fut in as_completed(futs):
+                try:
+                    _ingest_events(fut.result())
+                except Exception:
+                    continue
 
     latency = int((time.monotonic() - t0) * 1000)
     return FetchResult(

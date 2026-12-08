@@ -155,9 +155,9 @@ export interface MatchMarketEntry {
       string,
       {
         odds: number;
-        label: string;
+        label?: string;
         url: string;
-        secondary_url: string | null;
+        secondary_url?: string | null;
       }
     >
   >;

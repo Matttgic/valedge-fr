@@ -49,8 +49,14 @@ from valedge.sources.winamax import collect_winamax
 _SOURCE_PRIORITY = {"matchbook": 0, "smarkets": 1, "pinnacle": 2, "polymarket": 3}
 
 
-def _flip_outcome(market: str, outcome: str, line: float | None) -> tuple[str, float | None]:
-    """Si les équipes d'un match sont inversées entre sharp et bookmaker, inverse l'issue et le handicap."""
+def _flip_outcome(market: str, outcome: str, line: float | None) -> tuple[str, str, float | None]:
+    """Si les équipes d'un match sont inversées entre sharp et bookmaker, inverse le marché équipe, l'issue et le handicap."""
+    if market == "TOTAL_DOM":
+        new_mk = "TOTAL_EXT"
+    elif market == "TOTAL_EXT":
+        new_mk = "TOTAL_DOM"
+    else:
+        new_mk = market
     if outcome == "DOM":
         new_oc = "EXT"
     elif outcome == "EXT":
@@ -58,7 +64,7 @@ def _flip_outcome(market: str, outcome: str, line: float | None) -> tuple[str, f
     else:
         new_oc = outcome
     new_line = (-line if (line is not None and market.endswith("HANDICAP")) else line)
-    return new_oc, new_line
+    return new_mk, new_oc, new_line
 
 
 class EventBus:
@@ -135,17 +141,17 @@ class ScannerEngine:
 
             # 1. Exécution parallèle des 4 sources sharp + 7 sources ANJ
             jobs = {
-                "pinnacle": lambda: collect_pinnacle(horizon_h=horizon_h, timeout_s=20.0),
-                "matchbook": lambda: collect_matchbook(horizon_h=horizon_h, timeout_s=16.0),
-                "smarkets": lambda: collect_smarkets(horizon_h=horizon_h, timeout_s=15.0),
-                "polymarket": lambda: collect_polymarket(horizon_h=horizon_h, timeout_s=12.0),
-                "pmu": lambda: collect_pmu(horizon_h=horizon_h, timeout_s=18.0),
-                "betclic": lambda: collect_betclic(horizon_h=horizon_h, timeout_s=18.0),
-                "unibet_psel": lambda: collect_unibet_psel(horizon_h=horizon_h, timeout_s=20.0),
-                "winamax": lambda: collect_winamax(horizon_h=horizon_h, timeout_s=22.0),
-                "netbet": lambda: collect_netbet(horizon_h=horizon_h, timeout_s=18.0),
-                "vbet": lambda: collect_betconstruct("vbet", horizon_h=horizon_h, timeout_s=16.0),
-                "olybet": lambda: collect_betconstruct("olybet", horizon_h=horizon_h, timeout_s=16.0),
+                "pinnacle": lambda: collect_pinnacle(horizon_h=horizon_h, timeout_s=35.0),
+                "matchbook": lambda: collect_matchbook(horizon_h=horizon_h, timeout_s=25.0),
+                "smarkets": lambda: collect_smarkets(horizon_h=horizon_h, timeout_s=22.0),
+                "polymarket": lambda: collect_polymarket(horizon_h=horizon_h, timeout_s=18.0),
+                "pmu": lambda: collect_pmu(horizon_h=horizon_h, timeout_s=50.0),
+                "betclic": lambda: collect_betclic(horizon_h=horizon_h, timeout_s=45.0),
+                "unibet_psel": lambda: collect_unibet_psel(horizon_h=horizon_h, timeout_s=50.0),
+                "winamax": lambda: collect_winamax(horizon_h=horizon_h, timeout_s=55.0),
+                "netbet": lambda: collect_netbet(horizon_h=horizon_h, timeout_s=35.0),
+                "vbet": lambda: collect_betconstruct("vbet", horizon_h=horizon_h, timeout_s=35.0),
+                "olybet": lambda: collect_betconstruct("olybet", horizon_h=horizon_h, timeout_s=35.0),
             }
 
             results: dict[str, FetchResult] = {}
@@ -197,19 +203,15 @@ class ScannerEngine:
 
             now = datetime.now(UTC)
 
-            # 2. Enregistrer l'historique glissant des cotes ANJ pour Anti-Steam & graphiques
-            hist_rows: list[tuple[str, str, float, str]] = []
-            now_iso = now.isoformat()
-            for bq in book_quotes:
-                mkey = canonical_match_key(bq.sport, bq.home, bq.away, bq.kickoff)
-                sel_k = f"{mkey}|{bq.market}|{bq.period}|{bq.line}|{bq.outcome}"
-                hist_rows.append((sel_k, bq.bookmaker, bq.odds, now_iso))
-            self.db.record_quotes_history(hist_rows)
-
-            # 3. Construire la table des matchs ANJ et matcher les sources sharp
+            # 2. Construire la table des matchs ANJ (+ disambiguïsation horaire si collision) et index quote -> mkey
             book_matches: dict[str, dict[str, Any]] = {}
+            quote_mkey: dict[int, str] = {}
             for bq in book_quotes:
-                mkey = canonical_match_key(bq.sport, bq.home, bq.away, bq.kickoff)
+                mkey = canonical_match_key(bq.sport, bq.home, bq.away, bq.kickoff, bq.league)
+                existing = book_matches.get(mkey)
+                if existing and abs((existing["kickoff"] - bq.kickoff).total_seconds()) > 90 * 60:
+                    mkey = f"{mkey}@{bq.kickoff.strftime('%H%M')}"
+                quote_mkey[id(bq)] = mkey
                 m_entry = book_matches.get(mkey)
                 if not m_entry:
                     book_matches[mkey] = {
@@ -226,6 +228,15 @@ class ScannerEngine:
                     if not m_entry["league"] and bq.league:
                         m_entry["league"] = bq.league
 
+            # Enregistrer l'historique glissant des cotes ANJ pour Anti-Steam & graphiques
+            hist_rows: list[tuple[str, str, float, str]] = []
+            now_iso = now.isoformat()
+            for bq in book_quotes:
+                mkey = quote_mkey[id(bq)]
+                sel_k = f"{mkey}|{bq.market}|{bq.period}|{bq.line}|{bq.outcome}"
+                hist_rows.append((sel_k, bq.bookmaker, bq.odds, now_iso))
+            self.db.record_quotes_history(hist_rows)
+
             # Grouper sharp quotes par (source, match_id) pour matcher 1 fois par rencontre
             sharp_by_event: dict[tuple[str, str], list[SharpQuote]] = {}
             for sq in sharp_quotes:
@@ -236,7 +247,7 @@ class ScannerEngine:
             for m_entry in book_matches.values():
                 bm_by_sport.setdefault(m_entry["sport"], []).append(m_entry)
 
-            # Matcher chaque rencontre sharp aux rencontres ANJ
+            # 3. Matcher chaque rencontre sharp à TOUTES les entrées ANJ correspondantes
             sharp_by_selection: dict[tuple[str, str, str, float | None, str], list[SharpQuote]] = {}
             matched_match_keys: set[str] = set()
             matched_pinnacle_ids: dict[str, tuple[str, str]] = {}  # mkey -> (raw_matchup_id, sport)
@@ -249,9 +260,7 @@ class ScannerEngine:
                 min_side = 0.78 if src == "polymarket" else 0.72
                 min_avg = 0.84 if src == "polymarket" else 0.80
 
-                best_match: dict[str, Any] | None = None
-                best_score = 0.0
-                best_inv = False
+                matched_cands: list[tuple[dict[str, Any], bool]] = []
                 for bm in cands:
                     res_m = match_pair_score(
                         bm["home"],
@@ -263,31 +272,34 @@ class ScannerEngine:
                         sport=ref_sq.sport,
                         min_side=min_side,
                         min_avg=min_avg,
+                        league_a=bm["league"],
+                        league_b=ref_sq.league,
                     )
-                    if res_m and res_m[0] > best_score:
-                        best_score, best_inv = res_m
-                        best_match = bm
+                    if res_m:
+                        matched_cands.append((bm, res_m[1]))
 
-                if not best_match:
-                    continue
-                mkey = best_match["match_key"]
-                matched_match_keys.add(mkey)
-                if src == "pinnacle" and ref_sq.raw_matchup_id:
-                    matched_pinnacle_ids[mkey] = (ref_sq.raw_matchup_id, ref_sq.sport)
+                for bm, is_inv in matched_cands:
+                    mkey = bm["match_key"]
+                    matched_match_keys.add(mkey)
+                    if src == "pinnacle" and ref_sq.raw_matchup_id:
+                        matched_pinnacle_ids[mkey] = (ref_sq.raw_matchup_id, ref_sq.sport)
 
-                for sq in ev_quotes:
-                    oc, ln = (_flip_outcome(sq.market, sq.outcome, sq.line) if best_inv else (sq.outcome, sq.line))
-                    sel_k = (mkey, sq.market, sq.period, ln, oc)
-                    sharp_by_selection.setdefault(sel_k, []).append(
-                        sq.model_copy(update={"outcome": oc, "line": ln}) if best_inv else sq
-                    )
+                    for sq in ev_quotes:
+                        if is_inv:
+                            mk_s, oc, ln = _flip_outcome(sq.market, sq.outcome, sq.line)
+                            upd_sq = sq.model_copy(update={"market": mk_s, "outcome": oc, "line": ln})
+                        else:
+                            mk_s, oc, ln = sq.market, sq.outcome, sq.line
+                            upd_sq = sq
+                        sel_k = (mkey, mk_s, sq.period, ln, oc)
+                        sharp_by_selection.setdefault(sel_k, []).append(upd_sq)
 
             # 4. Stage-2 Sniper Pinnacle sur les matchs avec écart brut candidat >= 2.0 %
             pinnacle_res = results.get("pinnacle")
             sniper_targets: dict[str, str] = {}  # mid -> sport
             if pinnacle_res and pinnacle_res.meta.get("matchups_cache"):
                 for bq in book_quotes:
-                    mkey = canonical_match_key(bq.sport, bq.home, bq.away, bq.kickoff)
+                    mkey = quote_mkey[id(bq)]
                     if mkey not in matched_pinnacle_ids:
                         continue
                     sel_k = (mkey, bq.market, bq.period, bq.line, bq.outcome)
@@ -314,21 +326,34 @@ class ScannerEngine:
                         bm = book_matches[mkey]
                         ref_f = fresh_qs[0]
                         m_res = match_pair_score(
-                            bm["home"], bm["away"], bm["kickoff"], ref_f.home, ref_f.away, ref_f.kickoff, sport=ref_f.sport
+                            bm["home"],
+                            bm["away"],
+                            bm["kickoff"],
+                            ref_f.home,
+                            ref_f.away,
+                            ref_f.kickoff,
+                            sport=ref_f.sport,
+                            league_a=bm["league"],
+                            league_b=ref_f.league,
                         )
                         inv = m_res[1] if m_res else False
                         for sq in fresh_qs:
-                            oc, ln = (_flip_outcome(sq.market, sq.outcome, sq.line) if inv else (sq.outcome, sq.line))
-                            sel_k = (mkey, sq.market, sq.period, ln, oc)
+                            if inv:
+                                mk_s, oc, ln = _flip_outcome(sq.market, sq.outcome, sq.line)
+                                upd_sq = sq.model_copy(update={"market": mk_s, "outcome": oc, "line": ln})
+                            else:
+                                mk_s, oc, ln = sq.market, sq.outcome, sq.line
+                                upd_sq = sq
+                            sel_k = (mkey, mk_s, sq.period, ln, oc)
                             existing = [s for s in sharp_by_selection.get(sel_k, []) if s.source != "pinnacle"]
-                            existing.append(sq.model_copy(update={"outcome": oc, "line": ln}) if inv else sq)
+                            existing.append(upd_sq)
                             sharp_by_selection[sel_k] = existing
 
             # 5. Précharger les séries récentes (15 min) pour l'Anti-Steam
             since_15m = (now - timedelta(minutes=16)).isoformat()
             all_sel_strings = list(
                 {
-                    f"{canonical_match_key(bq.sport, bq.home, bq.away, bq.kickoff)}|{bq.market}|{bq.period}|{bq.line}|{bq.outcome}"
+                    f"{quote_mkey[id(bq)]}|{bq.market}|{bq.period}|{bq.line}|{bq.outcome}"
                     for bq in book_quotes
                 }
             )
@@ -355,7 +380,7 @@ class ScannerEngine:
                     sharp_probs_for_middles.setdefault(mkey, {})[(mk, per, ln, oc)] = p_sum / w_sum
 
             for bq in book_quotes:
-                mkey = canonical_match_key(bq.sport, bq.home, bq.away, bq.kickoff)
+                mkey = quote_mkey[id(bq)]
                 sel_k = (mkey, bq.market, bq.period, bq.line, bq.outcome)
                 sharps = sharp_by_selection.get(sel_k)
                 if not sharps:
@@ -510,9 +535,7 @@ class ScannerEngine:
                     )
                     m_slot["outcomes"].setdefault(q.outcome, {})[q.bookmaker] = {
                         "odds": round(q.odds, 3),
-                        "label": q.bookmaker_label,
                         "url": q.url,
-                        "secondary_url": q.secondary_url,
                     }
                     sel_k = (mkey, q.market, q.period, q.line, q.outcome)
                     if sel_k in sharp_by_selection and q.outcome not in m_slot["fair"]:
