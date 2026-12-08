@@ -327,6 +327,10 @@ export default {
         const contentType = request.headers.get("Content-Type") || "application/octet-stream";
         const buf = await request.arrayBuffer();
         await env.SITE_ASSETS.put(assetPath, buf, { metadata: { contentType } });
+        if (assetPath === "/index.html") {
+          const html = new TextDecoder().decode(buf);
+          await putSnapshot(env.DB, "site_index_html", { html, contentType }, new Date().toISOString());
+        }
         return jsonResp({ ok: true, path: assetPath, bytes: buf.byteLength, contentType });
       }
 
@@ -626,8 +630,21 @@ export default {
         return jsonResp({ detail: "Endpoint introuvable" }, 404);
       }
 
-      // Serve React SPA from Workers KV (or local env.ASSETS)
+      // Serve React SPA from D1 (0s cache for /index.html) + Workers KV for immutable assets
       let key = path === "/" ? "/index.html" : path;
+      const isSpaEntry = key === "/index.html" || (!key.startsWith("/assets/") && !key.includes("."));
+      if (isSpaEntry) {
+        const snap = await getSnapshot(env.DB, "site_index_html", null);
+        if (snap && snap.html) {
+          return new Response(snap.html, {
+            status: 200,
+            headers: {
+              "Content-Type": snap.contentType || "text/html; charset=utf-8",
+              "Cache-Control": "no-cache",
+            },
+          });
+        }
+      }
       if (env.SITE_ASSETS) {
         const isImmutable = key.startsWith("/assets/");
         let asset = await env.SITE_ASSETS.getWithMetadata(key, {
