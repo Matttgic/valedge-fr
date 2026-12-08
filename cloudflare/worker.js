@@ -629,17 +629,22 @@ export default {
       // Serve React SPA from Workers KV (or local env.ASSETS)
       let key = path === "/" ? "/index.html" : path;
       if (env.SITE_ASSETS) {
-        let asset = await env.SITE_ASSETS.getWithMetadata(key, { type: "arrayBuffer", cacheTtl: 3600 });
-        if ((!asset || !asset.value) && !key.startsWith("/assets/") && !key.includes(".")) {
+        const isImmutable = key.startsWith("/assets/");
+        let asset = await env.SITE_ASSETS.getWithMetadata(key, {
+          type: "arrayBuffer",
+          cacheTtl: isImmutable ? 3600 : 60,
+        });
+        if ((!asset || !asset.value) && !isImmutable && !key.includes(".")) {
           key = "/index.html";
           asset = await env.SITE_ASSETS.getWithMetadata(key, { type: "arrayBuffer", cacheTtl: 60 });
         }
         if (asset && asset.value) {
+          const finalImmutable = key.startsWith("/assets/");
           return new Response(asset.value, {
             status: 200,
             headers: {
               "Content-Type": asset.metadata?.contentType || "application/octet-stream",
-              "Cache-Control": key.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "public, max-age=60",
+              "Cache-Control": finalImmutable ? "public, max-age=31536000, immutable" : "no-cache",
             },
           });
         }
