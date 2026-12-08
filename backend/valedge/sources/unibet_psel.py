@@ -67,7 +67,7 @@ SPORT_FILTERS: dict[str, list[tuple[int | None, int | None]]] = {
         (28, 100),
     ],
     "tennis": [(None, None), (68, 113), (68, 114), (1028, 113), (1028, 114), (121066, 113), (840, 113)],
-    "basket": [(None, None), (3056, 1195), (3056, 211), (3061, 1195), (3057, 1195), (3060, 209)],
+    "basket": [(None, None), (3056, 1195), (3056, 211), (3061, 1195), (3057, 1195), (3060, 209), (3056, 213)],
     "hockey": [(None, None), (361, 185), (361, 186), (365, 185), (370, 185), (376, 185)],
     "handball": [(231, 1131), (3050, 1131), (994031010, 1131)],
     "volley": [(241, 142), (3046, 142), (994056013, 142), (3080, 142)],
@@ -124,7 +124,13 @@ def _next_event_id(doc: dict[str, Any]) -> str | None:
 
 
 def _detect_period(dn: str, sport: str, is_1n2: bool) -> str | None:
-    if any(b in dn for b in ("2e ", "2eme ", "3e ", "3eme ", "4e ", "4eme ", "quart", "qt", "mi-temps/fin", "mi temps/fin")):
+    if any(b in dn for b in ("2e ", "2eme ", "3e ", "3eme ", "4e ", "4eme ", "mi-temps/fin", "mi temps/fin")):
+        return None
+    if re.search(r"\b(?:quart(?:-temps)?|qt)\s*(?:2|3|4)\b", dn):
+        return None
+    if sport == "basket" and ("1er quart" in dn or "1er qt" in dn or "quart-temps 1" in dn):
+        return "QT1"
+    if "quart" in dn or re.search(r"\bqt\b", dn):
         return None
     if "1re mi-temps" in dn or "1ere mi-temps" in dn or "mi-temps" in dn or "mi temps" in dn:
         return "MT1"
@@ -138,7 +144,7 @@ def _detect_period(dn: str, sport: str, is_1n2: bool) -> str | None:
 
 
 _RE_PERIOD_PREFIX = re.compile(
-    r"^\s*(?:1(?:[èe]re?)?|1er)\s+(?:mi-temps(?:\s*\(seule\))?|p[ée]riode|tiers|set)\s*-\s*",
+    r"^\s*(?:1(?:[èe]re?)?|1er)\s+(?:mi-temps(?:\s*\(seule\))?|p[ée]riode|tiers|set|quart(?:-temps)?|qt)\s*-\s*",
     re.I,
 )
 

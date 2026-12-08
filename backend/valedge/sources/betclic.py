@@ -289,7 +289,7 @@ def _who(name: str, home_n: str, away_n: str) -> str | None:
     return None
 
 
-def _extract_period_and_body(tn: str) -> tuple[str | None, str]:
+def _extract_period_and_body(tn: str, sport: str = "") -> tuple[str | None, str]:
     if "extra gains" in tn or "mi-temps / fin" in tn or "mi temps / fin" in tn:
         return None, tn
     if re.search(r"\b(?:periode|period|tiers|set|manche|mi-temps|qt)\s*(?:2|3|4|5)\b", tn):
@@ -297,7 +297,9 @@ def _extract_period_and_body(tn: str) -> tuple[str | None, str]:
     m = _RE_PERIOD_PREFIX.match(tn)
     if m:
         ord_tok, unit_tok, body = m.group(1).lower(), m.group(2).lower(), m.group(3).strip()
-        if "qt" in unit_tok or not ord_tok.startswith("1"):
+        if "qt" in unit_tok:
+            return ("QT1", body) if (sport == "basket" and ord_tok.startswith("1")) else (None, body)
+        if not ord_tok.startswith("1"):
             return None, body
         if "mi-temps" in unit_tok:
             return "MT1", body
@@ -306,6 +308,9 @@ def _extract_period_and_body(tn: str) -> tuple[str | None, str]:
         if "periode" in unit_tok or "tiers" in unit_tok:
             return "P1", body
         return None, body
+    if sport == "basket" and tn.startswith(("1er qt ", "1er quart-temps ")):
+        prefix_kw = "qt" if tn.startswith("1er qt ") else "quart-temps"
+        return "QT1", tn.split(prefix_kw, 1)[1].strip(" -")
     if any(b in tn for b in ("2eme mi-temps", "2e mi-temps", "2eme set", "2e set", "3eme set", "2eme periode", "3eme periode", "1er qt", "2eme qt", "3eme qt", "4eme qt")):
         return None, tn
     if tn.startswith(("1ere mi-temps ", "1re mi-temps ")):
@@ -384,7 +389,7 @@ def _offers_to_quotes(match: dict[str, Any], offers: list[dict[str, Any]], now: 
         tn = _norm(title)
         sels = off["selections"]
 
-        period, body = _extract_period_and_body(tn)
+        period, body = _extract_period_and_body(tn, sport)
         if not period:
             continue
 

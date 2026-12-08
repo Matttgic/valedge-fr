@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 import time
 import unicodedata
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -35,7 +36,19 @@ TERMS_TO_SPORTS: tuple[tuple[str, str], ...] = (
     ("baseball", "baseball"),
 )
 
-LEAF_TERMS = frozenset({"football", "tennis", "basketball", "ice_hockey", "handball", "volleyball"})
+LEAF_TERMS = frozenset({
+    "football",
+    "tennis",
+    "basketball",
+    "ice_hockey",
+    "handball",
+    "volleyball",
+    "rugby_union",
+    "american_football",
+    "baseball",
+})
+_PLAFOND_OFFRES = 1950
+_MAX_SPLITS = 24
 
 _ISSUES = {
     "OT_ONE": "DOM",
@@ -54,6 +67,12 @@ _NON_RESULT_RE = re.compile(
     re.I,
 )
 
+_OT_INCL_RE = re.compile(
+    r"\s*[-–]?\s*(?:prolongations?(?:\s+et\s+s[eé]ance\s+de\s+tirs?\s+au\s+but)?\s+incluses?|"
+    r"including\s+overtime(?:\s+and\s+penalty\s+shootout)?)",
+    re.I,
+)
+
 
 def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", unicodedata.normalize("NFKD", s or "").encode("ascii", "ignore").decode().lower()).strip()
@@ -69,6 +88,10 @@ def _detect_period(label_fr: str, label_en: str, sport: str, market_code: str) -
         txt,
     ):
         return None
+    if sport == "basket" and any(
+        q in txt for q in ("1er quart", "1st quarter", "quart-temps 1", "quarter 1", "1er qt", "qt 1")
+    ):
+        return "QT1"
     if any(q in txt for q in ("quart", "quarter", "inning", "mi-temps/fin", "half time/full time", "ht/ft")):
         return None
     if any(
@@ -117,15 +140,18 @@ def _parse_offer(
     occ = str(crit.get("occurrenceType") or "").upper()
     if occ in _EXCLUDED_OCCURRENCES:
         return []
-    if is_excluded_market(f"{label_fr} {label_en}"):
+
+    clean_fr = _OT_INCL_RE.sub("", label_fr).strip(" -–")
+    clean_en = _OT_INCL_RE.sub("", label_en).strip(" -–")
+    if is_excluded_market(f"{clean_fr} {clean_en}"):
         return []
 
     offer_type = str((offer.get("betOfferType") or {}).get("englishName") or "")
     if offer_type.startswith("Player"):
         return []
 
-    en_low = _norm(label_en)
-    fr_low = _norm(label_fr)
+    en_low = _norm(clean_en)
+    fr_low = _norm(clean_fr)
     if (" et " in f" {fr_low} " or " and " in f" {en_low} " or " ou " in f" {fr_low} ") and "rembours" not in fr_low:
         return []
 
@@ -142,7 +168,7 @@ def _parse_offer(
     outcomes_raw = offer.get("outcomes") or []
 
     market_code: str | None = None
-    if offer_type == "Match" and not _NON_RESULT_RE.search(f"{label_en} {label_fr}"):
+    if offer_type == "Match" and not _NON_RESULT_RE.search(f"{clean_en} {clean_fr}"):
         market_code = "RESULTAT_1N2" if len(outcomes_raw) == 3 else "VAINQUEUR"
     elif "both teams to score" in en_low or "les deux equipes marquent" in fr_low:
         if "au moins" not in fr_low and "at least" not in en_low:
@@ -196,7 +222,7 @@ def _parse_offer(
     if not market_code:
         return []
 
-    period = _detect_period(label_fr, label_en, sport, market_code)
+    period = _detect_period(clean_fr, clean_en, sport, market_code)
     if not period:
         return []
 
@@ -283,6 +309,86 @@ def _extract_group_leaves(doc: dict[str, Any], allowed_terms: set[str]) -> list[
     return leaves
 
 
+def _fetch_batches_with_split(
+    client: httpx.Client,
+    ordered_events: list[tuple[str, tuple[str, dict[str, Any], datetime]]],
+    deadline: float,
+    now: datetime,
+    quotes: list[BookQuote],
+    seen_keys: set[tuple],
+    seen_matches: set[str],
+    max_splits: int = _MAX_SPLITS,
+    plafond_offres: int = _PLAFOND_OFFRES,
+) -> bool:
+    """Interroge Kambi par lots de 10 et découpe en deux tout lot atteignant ~2 000 offres."""
+    queue: deque[list[tuple[str, tuple[str, dict[str, Any], datetime]]]] = deque(
+        ordered_events[i : i + 10] for i in range(0, len(ordered_events), 10)
+    )
+    splits_done = 0
+    rate_limited = False
+
+    def _fetch_batch(
+        batch: list[tuple[str, tuple[str, dict[str, Any], datetime]]],
+    ) -> tuple[list[tuple[str, tuple[str, dict[str, Any], datetime]]], dict[str, Any] | None, int]:
+        if time.monotonic() >= deadline - 1.8:
+            return batch, None, 0
+        ids = ",".join(eid for eid, _ in batch)
+        r = client.get(f"{BASE}/betoffer/event/{ids}.json", params=PARAMS)
+        if r.status_code == 429:
+            return batch, None, 429
+        return batch, (r.json() if r.status_code == 200 else None), r.status_code
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        while queue and not rate_limited and time.monotonic() < deadline - 2.0:
+            wave = [queue.popleft() for _ in range(min(4, len(queue)))]
+            futs = [pool.submit(_fetch_batch, b) for b in wave]
+            for fut in as_completed(futs):
+                try:
+                    batch, doc, st = fut.result()
+                except Exception:
+                    continue
+                if st == 429:
+                    rate_limited = True
+                    continue
+                if not isinstance(doc, dict):
+                    continue
+                batch_meta = {eid: (sport, ev) for eid, (sport, ev, _ko) in batch}
+                fresh_evs = {
+                    str(e.get("id")): e
+                    for e in (doc.get("events") or [])
+                    if isinstance(e, dict) and e.get("id")
+                }
+                offers_raw = doc.get("betOffers") or []
+                for off in offers_raw:
+                    if not isinstance(off, dict):
+                        continue
+                    ev_id = str(off.get("eventId") or "")
+                    meta = batch_meta.get(ev_id)
+                    if not meta:
+                        continue
+                    sport, fallback_ev = meta
+                    ev = fresh_evs.get(ev_id) or fallback_ev
+                    for q in _parse_offer(off, ev, sport, now):
+                        key = (q.match_id, q.market, q.period, q.line, q.outcome)
+                        if key not in seen_keys:
+                            seen_keys.add(key)
+                            seen_matches.add(q.match_id)
+                            quotes.append(q)
+                if (
+                    len(offers_raw) >= plafond_offres
+                    and len(batch) > 1
+                    and splits_done < max_splits
+                    and not rate_limited
+                    and time.monotonic() < deadline - 2.5
+                ):
+                    splits_done += 1
+                    mid = len(batch) // 2
+                    queue.append(batch[:mid])
+                    queue.append(batch[mid:])
+
+    return rate_limited
+
+
 def collect_pmu(horizon_h: float = HORIZON_HOURS, timeout_s: float = 50.0) -> FetchResult:
     t0 = time.monotonic()
     deadline = t0 + timeout_s
@@ -318,7 +424,7 @@ def collect_pmu(horizon_h: float = HORIZON_HOURS, timeout_s: float = 50.0) -> Fe
                         seen_matches.add(q.match_id)
                         quotes.append(q)
 
-    # Phase A : listView globale + feuilles group.json
+    # Phase A : listView globale + toutes feuilles group.json (9 sports ANJ)
     leaf_paths: list[tuple[str, str]] = []
     with httpx.Client(
         headers=headers,
@@ -339,7 +445,7 @@ def collect_pmu(horizon_h: float = HORIZON_HOURS, timeout_s: float = 50.0) -> Fe
             except Exception as exc:
                 errors.append(f"{sport}: {type(exc).__name__}")
 
-        if not rate_limited and time.monotonic() < t0 + timeout_s * 0.25:
+        if not rate_limited and time.monotonic() < t0 + timeout_s * 0.28:
             try:
                 rg = client.get(f"{BASE}/group.json", params=PARAMS)
                 if rg.status_code == 200:
@@ -349,18 +455,18 @@ def collect_pmu(horizon_h: float = HORIZON_HOURS, timeout_s: float = 50.0) -> Fe
                         buckets.setdefault(term, []).append((term, path))
                     max_len = max((len(v) for v in buckets.values()), default=0)
                     for i in range(max_len):
-                        for term in ("tennis", "basketball", "ice_hockey", "football", "handball", "volleyball"):
+                        for term, _sp in TERMS_TO_SPORTS:
                             lst = buckets.get(term) or []
                             if i < len(lst):
                                 leaf_paths.append(lst[i])
-                    leaf_paths = leaf_paths[:18]
+                    leaf_paths = leaf_paths[:120]
             except Exception:
                 pass
 
-        if leaf_paths and not rate_limited and time.monotonic() < t0 + timeout_s * 0.30:
+        if leaf_paths and not rate_limited and time.monotonic() < t0 + timeout_s * 0.35:
             def _fetch_leaf(item: tuple[str, str]) -> tuple[str, dict[str, Any] | None, int]:
                 term, path = item
-                if time.monotonic() >= t0 + timeout_s * 0.35:
+                if time.monotonic() >= t0 + timeout_s * 0.40:
                     return term, None, 0
                 r = client.get(f"{BASE}/{path}", params=PARAMS)
                 if r.status_code == 429:
@@ -380,53 +486,13 @@ def collect_pmu(horizon_h: float = HORIZON_HOURS, timeout_s: float = 50.0) -> Fe
                     except Exception:
                         continue
 
-        # Phase B : détail complet par lots de 10 événements (Totaux, Handicaps, BTTS, DNB, MT1, etc.)
-        ordered_events = sorted(events_by_id.items(), key=lambda kv: kv[1][2])[:350]
-        batches = [ordered_events[i : i + 10] for i in range(0, len(ordered_events), 10)]
-
-        if batches and not rate_limited and time.monotonic() < deadline - 2.0:
-            def _fetch_batch(batch: list[tuple[str, tuple[str, dict[str, Any], datetime]]]) -> tuple[list[tuple[str, tuple[str, dict[str, Any], datetime]]], dict[str, Any] | None, int]:
-                if time.monotonic() >= deadline - 1.8:
-                    return batch, None, 0
-                ids = ",".join(eid for eid, _ in batch)
-                r = client.get(f"{BASE}/betoffer/event/{ids}.json", params=PARAMS)
-                if r.status_code == 429:
-                    return batch, None, 429
-                return batch, (r.json() if r.status_code == 200 else None), r.status_code
-
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                futs = [pool.submit(_fetch_batch, b) for b in batches]
-                for fut in as_completed(futs):
-                    try:
-                        batch, doc, st = fut.result()
-                        if st == 429:
-                            rate_limited = True
-                            continue
-                        if not isinstance(doc, dict):
-                            continue
-                        batch_meta = {eid: (sport, ev) for eid, (sport, ev, _ko) in batch}
-                        fresh_evs = {
-                            str(e.get("id")): e
-                            for e in (doc.get("events") or [])
-                            if isinstance(e, dict) and e.get("id")
-                        }
-                        for off in doc.get("betOffers") or []:
-                            if not isinstance(off, dict):
-                                continue
-                            ev_id = str(off.get("eventId") or "")
-                            meta = batch_meta.get(ev_id)
-                            if not meta:
-                                continue
-                            sport, fallback_ev = meta
-                            ev = fresh_evs.get(ev_id) or fallback_ev
-                            for q in _parse_offer(off, ev, sport, now):
-                                key = (q.match_id, q.market, q.period, q.line, q.outcome)
-                                if key not in seen_keys:
-                                    seen_keys.add(key)
-                                    seen_matches.add(q.match_id)
-                                    quotes.append(q)
-                    except Exception:
-                        continue
+        # Phase B : détail complet par lots de 10 + découpe automatique si plafond Kambi 2 000 atteint
+        ordered_events = sorted(events_by_id.items(), key=lambda kv: kv[1][2])[:450]
+        if ordered_events and not rate_limited and time.monotonic() < deadline - 2.0:
+            if _fetch_batches_with_split(client, ordered_events, deadline, now, quotes, seen_keys, seen_matches):
+                rate_limited = True
+                if "HTTP 429" not in errors:
+                    errors.append("HTTP 429")
 
     latency = int((time.monotonic() - t0) * 1000)
     return FetchResult(

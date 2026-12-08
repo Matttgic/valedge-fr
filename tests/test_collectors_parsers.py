@@ -364,3 +364,191 @@ def test_netbet_tennis_sets_and_games_totals():
     assert "TOTAL" not in by_mk
     assert by_mk["SETS_TOTAL"].line == 3.5
     assert by_mk["JEUX_TOTAL"].line == 22.5
+
+
+def test_pmu_nhl_ot_shootout_and_basket_qt1():
+    now = datetime.now(UTC)
+    ko_iso = (now + timedelta(hours=3)).isoformat()
+    ev_nhl = {"id": 60, "homeName": "Canadiens", "awayName": "Golden Knights", "group": "NHL", "start": ko_iso}
+
+    offer_nhl_tot = {
+        "criterion": {
+            "label": "Nombre total de buts - Prolongations et séance de tirs au but incluses",
+            "englishLabel": "Total Goals - Including Overtime and Penalty Shootout",
+        },
+        "betOfferType": {"englishName": "Over/Under"},
+        "outcomes": [
+            {"type": "OT_OVER", "odds": 1920, "line": 5500, "status": "OPEN"},
+            {"type": "OT_UNDER", "odds": 1880, "line": 5500, "status": "OPEN"},
+        ],
+    }
+    qs_tot = _parse_offer(offer_nhl_tot, ev_nhl, "hockey", now)
+    assert len(qs_tot) == 2 and all(q.market == "TOTAL" and q.period == "MATCH" and q.line == 5.5 for q in qs_tot)
+
+    offer_nhl_ml = {
+        "criterion": {
+            "label": "Cotes du match - Prolongations et séance de tirs au but incluses",
+            "englishLabel": "Moneyline - Including Overtime and penalty shootout",
+        },
+        "betOfferType": {"englishName": "Match"},
+        "outcomes": [
+            {"type": "OT_ONE", "odds": 2150, "status": "OPEN"},
+            {"type": "OT_TWO", "odds": 1720, "status": "OPEN"},
+        ],
+    }
+    qs_ml = _parse_offer(offer_nhl_ml, ev_nhl, "hockey", now)
+    assert len(qs_ml) == 2 and all(q.market == "VAINQUEUR" and q.period == "MATCH" for q in qs_ml)
+
+    offer_nhl_hcp = {
+        "criterion": {
+            "label": "Handicap - Prolongations et séance de tirs au but incluses",
+            "englishLabel": "Puck Line - Including Overtime and Penalty Shootout",
+        },
+        "betOfferType": {"englishName": "Handicap"},
+        "outcomes": [
+            {"type": "OT_ONE", "odds": 1620, "line": 1500, "status": "OPEN"},
+            {"type": "OT_TWO", "odds": 2300, "line": -1500, "status": "OPEN"},
+        ],
+    }
+    qs_hcp = _parse_offer(offer_nhl_hcp, ev_nhl, "hockey", now)
+    assert len(qs_hcp) == 2 and all(q.market == "HANDICAP" and q.period == "MATCH" and q.line == 1.5 for q in qs_hcp)
+
+    offer_so_prop = {
+        "criterion": {"label": "Vainqueur aux tirs au but", "englishLabel": "Penalty Shootout Winner"},
+        "betOfferType": {"englishName": "Match"},
+        "outcomes": [
+            {"type": "OT_ONE", "odds": 1900, "status": "OPEN"},
+            {"type": "OT_TWO", "odds": 1900, "status": "OPEN"},
+        ],
+    }
+    assert _parse_offer(offer_so_prop, ev_nhl, "hockey", now) == []
+
+    offer_penalties = {
+        "criterion": {"label": "Nombre total de penalties marqués", "englishLabel": "Total Penalties Scored"},
+        "betOfferType": {"englishName": "Over/Under"},
+        "outcomes": [
+            {"type": "OT_OVER", "odds": 3400, "line": 500, "status": "OPEN"},
+            {"type": "OT_UNDER", "odds": 1160, "line": 500, "status": "OPEN"},
+        ],
+    }
+    assert _parse_offer(offer_penalties, ev_nhl, "football", now) == []
+
+    ev_basket = {"id": 61, "homeName": "Hawks", "awayName": "Celtics", "group": "NBA", "start": ko_iso}
+    offer_q1 = {
+        "criterion": {"label": "Total de points - Quart-temps 1", "englishLabel": "Total Points - Quarter 1"},
+        "betOfferType": {"englishName": "Over/Under"},
+        "outcomes": [
+            {"type": "OT_OVER", "odds": 1910, "line": 56500, "status": "OPEN"},
+            {"type": "OT_UNDER", "odds": 1890, "line": 56500, "status": "OPEN"},
+        ],
+    }
+    qs_q1 = _parse_offer(offer_q1, ev_basket, "basket", now)
+    assert len(qs_q1) == 2 and all(q.market == "TOTAL" and q.period == "QT1" and q.line == 56.5 for q in qs_q1)
+
+    offer_q2 = {
+        "criterion": {"label": "Total de points - Quart-temps 2", "englishLabel": "Total Points - Quarter 2"},
+        "betOfferType": {"englishName": "Over/Under"},
+        "outcomes": [
+            {"type": "OT_OVER", "odds": 1910, "line": 56500, "status": "OPEN"},
+            {"type": "OT_UNDER", "odds": 1890, "line": 56500, "status": "OPEN"},
+        ],
+    }
+    assert _parse_offer(offer_q2, ev_basket, "basket", now) == []
+
+    assert _classify_market("1er Quart-temps - Plus / Moins 52,5", "TWO_WAY", "basket", "Hawks", "Celtics") == (
+        "TOTAL",
+        "QT1",
+    )
+    qs_bc = _offers_to_quotes(
+        {"id": 62, "sport": "basket", "home": "Hawks", "away": "Celtics", "kickoff": now + timedelta(hours=3), "league": "NBA"},
+        [{"title": "1er QT - Nombre total de points", "selections": [{"name": "Plus de 54,5", "odds": 1.9}, {"name": "Moins de 54,5", "odds": 1.9}]}],
+        now,
+    )
+    assert len(qs_bc) == 2 and all(q.market == "TOTAL" and q.period == "QT1" for q in qs_bc)
+
+
+def test_pmu_batch_splitting_on_2000_offer_cap():
+    import time
+
+    from valedge.sources.pmu import _fetch_batches_with_split
+
+    now = datetime.now(UTC)
+    ko = now + timedelta(hours=3)
+    ko_iso = ko.isoformat()
+
+    def make_offer(eid: str, line_k: int) -> dict:
+        return {
+            "eventId": int(eid),
+            "criterion": {"label": "Nombre total de buts", "englishLabel": "Total Goals"},
+            "betOfferType": {"englishName": "Over/Under"},
+            "outcomes": [
+                {"type": "OT_OVER", "odds": 1900, "line": line_k, "status": "OPEN"},
+                {"type": "OT_UNDER", "odds": 1900, "line": line_k, "status": "OPEN"},
+            ],
+        }
+
+    class FakeResp:
+        def __init__(self, doc: dict):
+            self.status_code = 200
+            self._doc = doc
+
+        def json(self) -> dict:
+            return self._doc
+
+    class FakeClient:
+        def __init__(self):
+            self.calls: list[list[str]] = []
+
+        def get(self, url: str, params=None):
+            ids = url.rsplit("/", 1)[-1].replace(".json", "").split(",")
+            self.calls.append(ids)
+            # Batch de 4 saturé (>= 4 offres) -> tronqué aux 2 premiers matchs ; lots de 2 -> complets
+            if len(ids) > 2:
+                offs = [make_offer(ids[0], 1500), make_offer(ids[0], 2500), make_offer(ids[1], 1500), make_offer(ids[1], 2500)]
+            else:
+                offs = [make_offer(eid, 2500) for eid in ids]
+            return FakeResp({
+                "events": [
+                    {
+                        "id": int(eid),
+                        "homeName": f"Home{eid}",
+                        "awayName": f"Away{eid}",
+                        "group": "Ligue 1",
+                        "start": ko_iso,
+                    }
+                    for eid in ids
+                ],
+                "betOffers": offs,
+            })
+
+    ordered_events = [
+        (
+            str(eid),
+            (
+                "football",
+                {"id": eid, "homeName": f"Home{eid}", "awayName": f"Away{eid}", "group": "Ligue 1", "start": ko_iso},
+                ko,
+            ),
+        )
+        for eid in (101, 102, 103, 104)
+    ]
+    client = FakeClient()
+    quotes = []
+    seen_keys: set[tuple] = set()
+    seen_matches: set[str] = set()
+
+    rate_limited = _fetch_batches_with_split(
+        client,  # type: ignore[arg-type]
+        ordered_events,
+        time.monotonic() + 20.0,
+        now,
+        quotes,
+        seen_keys,
+        seen_matches,
+        max_splits=8,
+        plafond_offres=4,
+    )
+    assert not rate_limited
+    assert seen_matches == {"pmu|101", "pmu|102", "pmu|103", "pmu|104"}
+    assert client.calls[0] == ["101", "102", "103", "104"]
+    assert sorted(client.calls[1:]) == [["101", "102"], ["103", "104"]]
